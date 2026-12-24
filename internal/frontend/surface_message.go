@@ -10,8 +10,7 @@ import (
 	"time"
 	"unicode"
 
-	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/x/ansi"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/zylen-det/tuilegram/internal/domain"
 	"github.com/zylen-det/tuilegram/internal/media/thumbnail"
 )
@@ -80,31 +79,25 @@ type messageGroupLocalInteraction struct {
 	Click ActionReceived
 }
 
-// messageGroupResult is the product of one message-group builder.
+// messageGroupResult is the measured layout of one message group.
 type messageGroupResult struct {
-	Layer             *lipgloss.Layer // local root at (0,0), no ID
-	Width             int
-	Height            int
-	Rows              []messageRowSpec
-	Group             RenderedMessageGroup
-	Selected          bool
-	SelectedStart     int // selected message's first full-group row
-	SelectedEnd       int // exclusive; zero when no message is selected
-	RowOffset         int // original full-group row index represented by Rows[0]
-	LocalInteractions []messageGroupLocalInteraction
-	Inline            []inlinePlacement // Kitty thumbnails in full-group-local cells
+	Width         int
+	Height        int
+	Rows          []messageRowSpec
+	Group         RenderedMessageGroup
+	Selected      bool
+	SelectedStart int // selected message's first full-group row
+	SelectedEnd   int // exclusive; zero when no message is selected
 }
 
-// buildMessageGroupLayer builds one local message-group surface rooted at
-// (0,0). An empty group or width <= 0 returns a zero result. The finished
-// Layer width/height and result dimensions always equal width x len(Rows).
-func buildMessageGroupLayer(
+// buildMessageGroupRows measures one message group for the given width without
+// allocating any layers or strings.
+func buildMessageGroupRows(
 	group RenderedMessageGroup,
 	width int,
 	location *time.Location,
 	selection messageSelection,
 	inlineThumbnails map[domain.MessageID]thumbnail.Block,
-	styles renderStyles,
 ) messageGroupResult {
 	if len(group.Messages) == 0 || width <= 0 {
 		return messageGroupResult{}
@@ -118,183 +111,136 @@ func buildMessageGroupLayer(
 	if selected {
 		start, end = selectedMessageRows(rows, selection)
 	}
-	avatarVisible := group.ShowAvatar && image.Rect(0, 0, 4, 2).In(image.Rect(0, 0, width, len(rows)))
-
-	root, interactions, inline := renderMessageGroupLayer(group, width, rows, 0, start, end, avatarVisible, 0, styles, inlineThumbnails, messageGroupFirstRows(rows))
 
 	return messageGroupResult{
-		Layer:             root,
-		Width:             width,
-		Height:            len(rows),
-		Rows:              rows,
-		Group:             group,
-		Selected:          selected,
-		SelectedStart:     start,
-		SelectedEnd:       end,
-		RowOffset:         0,
-		LocalInteractions: interactions,
-		Inline:            inline,
+		Width:         width,
+		Height:        len(rows),
+		Rows:          rows,
+		Group:         group,
+		Selected:      selected,
+		SelectedStart: start,
+		SelectedEnd:   end,
 	}
 }
 
-// renderMessageGroupLayer is the single shared renderer for message-group
-// surfaces. It lays out the semantic row slice, the selected message's frame,
-// and the avatar inside a fresh local root at (0,0). rowOffset is the original
-// full-group row index of rows[0]; message row IDs use that offset so sliced
-// fragments keep the message's true row index. avatarVisible controls whether
-// the avatar renders; avatarNudgeY shifts the avatar rectangle upward by that
-// amount (0 for a full group, the slice start for a fragment that already
-// applied vertical clipping above the avatar). firstRows maps each message to
-// its first full-group row index. The returned Inline placements use
-// full-group-local coordinates.
-func renderMessageGroupLayer(
-	group RenderedMessageGroup,
-	width int,
-	rows []messageRowSpec,
-	rowOffset int,
-	selectedStart, selectedEnd int,
-	avatarVisible bool,
-	avatarNudgeY int,
+// drawMessageGroup draws the half-open row slice [startRow, endRow) of full
+// directly onto scr within visible, returning local interactions (relative to
+// visible.Min) and Kitty inline placements (in full-group-local coords).
+func drawMessageGroup(
+	scr uv.Screen,
+	visible image.Rectangle,
+	full messageGroupResult,
+	startRow, endRow int,
 	styles renderStyles,
 	inlineThumbnails map[domain.MessageID]thumbnail.Block,
-	firstRows map[domain.MessageID]int,
-) (*lipgloss.Layer, []messageGroupLocalInteraction, []inlinePlacement) {
-	height := len(rows)
+) ([]messageGroupLocalInteraction, []inlinePlacement) {
+	if full.Height <= 0 || visible.Empty() {
+		return nil, nil
+	}
+	startRow = max(0, min(startRow, full.Height))
+	endRow = max(0, min(endRow, full.Height))
+	if startRow >= endRow {
+		return nil, nil
+	}
 
-	root := lipgloss.NewLayer("").X(0).Y(0).Z(zCardFrame)
+	group := full.Group
+	width := full.Width
+	rows := full.Rows[startRow:endRow]
+	height := len(rows)
+	rowOffset := startRow
+
 	var interactions []messageGroupLocalInteraction
 	var inline []inlinePlacement
 
-	// Frame only the selected message, not the whole sender/avatar group.
-	// Clip the frame to the fragment when history scrolls through a message.
-	if selectedEnd > selectedStart {
-		start := max(0, selectedStart-rowOffset)
-		end := min(height, selectedEnd-rowOffset)
+	// Frame only the selected message, clipped to [startRow, endRow).
+	if full.SelectedEnd > full.SelectedStart {
+		start := max(0, full.SelectedStart-rowOffset)
+		end := min(height, full.SelectedEnd-rowOffset)
 		if start < end {
 			x := 0
 			if group.ShowAvatar {
-				x = 4 // leave the avatar outside the frame at a stable position
+				x = 4
 			}
 			frameWidth := width - x
 			if frameWidth >= 2 && end-start >= 2 {
-				content := styles.Panel.
-					Border(lipgloss.RoundedBorder()).
-					BorderForeground(styles.FocusedBorder.GetForeground()).
-					BorderBackground(styles.FocusedBorder.GetBackground()).
-					Width(frameWidth).Height(end - start).Render("")
-				root.AddLayers(lipgloss.NewLayer(content).X(x).Y(start).Z(zCardFrame))
+				frameRect := image.Rect(visible.Min.X+x, visible.Min.Y+start, visible.Min.X+x+frameWidth, visible.Min.Y+end)
+				drawRoundedBox(scr, frameRect, styles.UV.FocusedBorder)
 			} else if frameWidth > 0 {
-				// A one-row viewport still shows where selection is.
-				root.AddLayers(lipgloss.NewLayer(styles.FocusedBorder.Render("│")).X(x).Y(start).Z(zCardFrame))
+				drawText(scr, visible.Min.X+x, visible.Min.Y+start, 1, "│", styles.UV.FocusedBorder)
 			}
 		}
 	}
 
-	// Semantic rows: full-width Panel background (optional identity/click) plus
-	// intrinsic clipped text/chips at global Z content.
 	for i, row := range rows {
-		background := styles.Panel.Width(width).Height(1).Render("")
-		bgLayer := lipgloss.NewLayer(background).X(0).Y(i).Z(zRowBackground)
 		if row.messageID != 0 {
-			id := fmt.Sprintf("message:%d:%d:%d", row.chatID, row.messageID, rowOffset+i)
-			bgLayer.ID(id)
 			interactions = append(interactions, messageGroupLocalInteraction{
-				ID:    id,
+				ID:    fmt.Sprintf("message:%d:%d:%d", row.chatID, row.messageID, rowOffset+i),
 				Rect:  image.Rect(0, i, width, i+1),
 				Z:     zRowBackground,
 				Click: ActionReceived{Action: SelectMessage, ChatID: row.chatID, MessageID: row.messageID},
 			})
 		}
-		root.AddLayers(bgLayer)
 
 		x := messageRowTextX(group, width, row)
+		rowY := visible.Min.Y + i
 		if len(row.chips) > 0 {
 			cx := x
 			for _, chip := range row.chips {
-				chipStyle := styles.Muted
+				chipStyle := styles.UV.Muted
 				if chip.chosen {
-					chipStyle = styles.Accent
+					chipStyle = styles.UV.Accent
 				}
 				if cx >= width {
 					break
 				}
-				clip := ansi.Truncate(chip.text, width-cx, "")
-				if clip != "" {
-					root.AddLayers(lipgloss.NewLayer(chipStyle.Render(clip)).X(cx).Y(i).Z(zContent))
-				}
+				drawText(scr, visible.Min.X+cx, rowY, width-cx, chip.text, chipStyle)
 				cx += displayWidth(chip.text) + 1
 			}
 			continue
 		}
 		available := max(0, width-x)
-		if available > 0 && row.text != "" {
-			if row.senderHeader && group.HasSenderColor {
-				name := strings.TrimSpace(group.SenderName)
-				nameClip := ansi.Truncate(name, available, "")
-				if nameClip != "" {
-					root.AddLayers(lipgloss.NewLayer(styles.Emphasis.Foreground(group.SenderColor).Render(nameClip)).X(x).Y(i).Z(zContent))
-				}
-				used := displayWidth(nameClip)
-				if used < available && used == displayWidth(name) {
-					tail := ansi.Truncate(strings.TrimPrefix(row.text, name), available-used, "")
-					if tail != "" {
-						root.AddLayers(lipgloss.NewLayer(styles.Emphasis.Render(tail)).X(x + used).Y(i).Z(zContent))
-					}
-				}
-				continue
-			}
-			if len(row.spans) > 0 {
-				clip := ansi.Truncate(renderEntityRow(row, styles), available, "")
-				if clip != "" {
-					root.AddLayers(lipgloss.NewLayer(clip).X(x).Y(i).Z(zContent))
-				}
-			} else {
-				clip := ansi.Truncate(row.text, available, "")
-				if clip != "" {
-					style := messageRowStyle(row.kind, styles)
-					root.AddLayers(lipgloss.NewLayer(style.Render(clip)).X(x).Y(i).Z(zContent))
-				}
-			}
+		if available <= 0 || row.text == "" {
+			continue
 		}
+		if row.senderHeader && group.HasSenderColor {
+			name := strings.TrimSpace(group.SenderName)
+			nameStyle := styles.UV.Emphasis
+			nameStyle.Fg = group.SenderColor
+			used := drawText(scr, visible.Min.X+x, rowY, available, name, nameStyle)
+			if used < available && used == displayWidth(name) {
+				tail := strings.TrimPrefix(row.text, name)
+				drawText(scr, visible.Min.X+x+used, rowY, available-used, tail, styles.UV.Emphasis)
+			}
+			continue
+		}
+		if len(row.spans) > 0 {
+			drawEntityRow(scr, visible.Min.X+x, rowY, available, row, styles)
+			continue
+		}
+		drawText(scr, visible.Min.X+x, rowY, available, row.text, messageRowUVStyle(row.kind, styles))
 	}
 
-	// Avatar only when it fits the rendered group/visible slice so it never
-	// escapes the box. The avatar rectangle is nudged upward by avatarNudgeY.
-	if avatarVisible {
-		avatarRect := image.Rect(0, 0, 4, 2)
-		adjusted := image.Rect(avatarRect.Min.X, avatarRect.Min.Y-avatarNudgeY, avatarRect.Max.X, avatarRect.Max.Y-avatarNudgeY)
-		avatarZ := zContent
-		id := ""
-		if group.AvatarError != nil {
-			avatarZ = zControl
+	// Avatar renders only when its full original rectangle is wholly inside [startRow, endRow).
+	baseAvatar := image.Rect(0, 0, 4, 2)
+	if group.ShowAvatar &&
+		baseAvatar.In(image.Rect(0, 0, full.Width, full.Height)) &&
+		baseAvatar.Min.Y >= startRow && baseAvatar.Max.Y <= endRow {
+		adjusted := baseAvatar.Sub(image.Pt(0, startRow))
+		avatarAbs := adjusted.Add(visible.Min)
+		if drawAvatar(scr, avatarAbs, group.Avatar, group.AvatarKey, group.SenderName, styles) && group.AvatarError != nil {
+			drawText(scr, avatarAbs.Min.X, avatarAbs.Max.Y-1, avatarAbs.Dx(), "Retry", styles.UV.Error)
 			first := group.Messages[0]
-			id = fmt.Sprintf("message-avatar-retry:%d:%d", first.ChatID, first.ID)
-		}
-		if avatarLayer := buildAvatarLayer(adjusted, group.Avatar, group.AvatarKey, group.SenderName, styles, avatarZ); avatarLayer != nil {
-			if id != "" {
-				avatarLayer.ID(id)
-				interactions = append(interactions, messageGroupLocalInteraction{
-					ID:    id,
-					Rect:  adjusted,
-					Z:     zControl,
-					Click: ActionReceived{Action: Retry, AvatarKey: group.AvatarKey},
-				})
-			}
-			root.AddLayers(avatarLayer)
+			interactions = append(interactions, messageGroupLocalInteraction{
+				ID:    fmt.Sprintf("message-avatar-retry:%d:%d", first.ChatID, first.ID),
+				Rect:  adjusted,
+				Z:     zControl,
+				Click: ActionReceived{Action: Retry, AvatarKey: group.AvatarKey},
+			})
 		}
 	}
 
-	// Place a rendered thumbnail block for each photo message in this group
-	// that has one in inlineThumbnails. The thumbnail occupies block.Height
-	// placeholder rows reserved before the message text. Half-block blocks are
-	// plain ANSI content laid out as Layers; Kitty blocks are graphics
-	// transmits that cannot pass through the text compositor, so they are
-	// recorded as placements for post-frame emission.
 	if len(inlineThumbnails) > 0 {
-		// Build a map: for each messageID, the FIRST row index in this rows slice.
-		// Inline thumbnail placeholders are reserved ABOVE the message text (see
-		// buildMessageRows), so the thumbnail Layer anchors to the first row of
-		// the message and occupies the next block.Height rows.
+		firstRows := messageGroupFirstRows(full.Rows)
 		firstRowIndex := make(map[domain.MessageID]int, len(rows))
 		for i, row := range rows {
 			if _, exists := firstRowIndex[row.messageID]; !exists && row.messageID != 0 {
@@ -308,8 +254,6 @@ func renderMessageGroupLayer(
 				continue
 			}
 
-			// Right-align outgoing thumbnails against the message width;
-			// left-align incoming ones starting at the avatar gutter (or 1).
 			var x int
 			if msg.Outgoing {
 				x = max(0, width-block.Width-1)
@@ -336,10 +280,6 @@ func renderMessageGroupLayer(
 						continue
 					}
 				}
-				// Place any thumbnail whose full cell box intersects the
-				// rendered rows so partially scrolled thumbnails surface a
-				// cropped visible part; buildHistoryLayer clips each placement
-				// to the pane. Placements use full-group-local coordinates.
 				fullFirstRow, ok := firstRows[msg.ID]
 				if !ok {
 					continue
@@ -361,11 +301,14 @@ func renderMessageGroupLayer(
 			if !ok {
 				continue
 			}
-			root.AddLayers(lipgloss.NewLayer(block.Text).X(x).Y(firstIdx).Z(zContent))
+			thumbRect := image.Rect(visible.Min.X+x, visible.Min.Y+firstIdx, visible.Min.X+x+block.Width, min(visible.Max.Y, visible.Min.Y+firstIdx+block.Height))
+			if !thumbRect.Empty() {
+				uv.NewStyledString(block.Text).Draw(scr, thumbRect)
+			}
 		}
 	}
 
-	return root, interactions, inline
+	return interactions, inline
 }
 
 // messageGroupFirstRows maps each message ID to its first row index in a full
@@ -379,55 +322,6 @@ func messageGroupFirstRows(rows []messageRowSpec) map[domain.MessageID]int {
 		}
 	}
 	return first
-}
-
-// sliceMessageGroupLayer slices a full message-group result to the half-open
-// original row range [startRow,endRow), rebuilding a fresh local root for the
-// visible rows. It never mutates or reuses the full Layer. Message row IDs keep
-// their original full-group row index; local interaction rectangles restart at
-// row 0 within the fragment. The avatar renders only when its full original
-// rectangle is wholly inside the slice.
-func sliceMessageGroupLayer(
-	full messageGroupResult,
-	startRow, endRow int, // half-open original row indices
-	styles renderStyles,
-	inlineThumbnails map[domain.MessageID]thumbnail.Block,
-) messageGroupResult {
-	if full.Layer == nil {
-		return messageGroupResult{}
-	}
-	startRow = max(0, min(startRow, full.Height))
-	endRow = max(0, min(endRow, full.Height))
-	if startRow >= endRow {
-		return messageGroupResult{}
-	}
-
-	rows := full.Rows[startRow:endRow]
-	height := endRow - startRow
-
-	baseAvatar := image.Rect(0, 0, 4, 2)
-	avatarVisible := full.Group.ShowAvatar &&
-		baseAvatar.In(image.Rect(0, 0, full.Width, full.Height)) &&
-		baseAvatar.Min.Y >= startRow && baseAvatar.Max.Y <= endRow
-
-	root, interactions, inline := renderMessageGroupLayer(
-		full.Group, full.Width, rows, full.RowOffset+startRow, full.SelectedStart, full.SelectedEnd,
-		avatarVisible, startRow, styles, inlineThumbnails, messageGroupFirstRows(full.Rows),
-	)
-
-	return messageGroupResult{
-		Layer:             root,
-		Width:             full.Width,
-		Height:            height,
-		Rows:              rows,
-		Group:             full.Group,
-		Selected:          full.Selected,
-		SelectedStart:     full.SelectedStart,
-		SelectedEnd:       full.SelectedEnd,
-		RowOffset:         full.RowOffset + startRow,
-		LocalInteractions: interactions,
-		Inline:            inline,
-	}
 }
 
 // buildMessageRows constructs a stable row sequence: each message reserves
@@ -799,17 +693,17 @@ func messageReactionChips(reactions []domain.MessageReaction) []messageChipSpec 
 	return chips
 }
 
-// messageRowStyle maps a semantic row kind onto the accepted inline style set.
-func messageRowStyle(kind messageRowKind, styles renderStyles) lipgloss.Style {
+// messageRowUVStyle maps a semantic row kind onto the accepted UV style set.
+func messageRowUVStyle(kind messageRowKind, styles renderStyles) uv.Style {
 	switch kind {
 	case messageRowMuted:
-		return styles.Muted
+		return styles.UV.Muted
 	case messageRowEmphasis:
-		return styles.Emphasis
+		return styles.UV.Emphasis
 	case messageRowError:
-		return styles.Error
+		return styles.UV.Error
 	default:
-		return styles.Panel
+		return styles.UV.Panel
 	}
 }
 

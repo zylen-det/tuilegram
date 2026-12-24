@@ -6,57 +6,49 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/x/ansi"
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
-// buildChatsLayer builds the chats pane surface: a rounded pane root with an
-// intrinsic title, an optional error/loading/empty state line, and a windowed
-// list of chat rows nested pane-locally. Interactions are absolute. An empty
-// viewport intersection returns a zero surface.
-func buildChatsLayer(model ViewModel, location *time.Location, styles renderStyles) surfaceResult {
+// drawChats draws the chats pane directly onto scr and returns its absolute
+// viewport interactions.
+func drawChats(scr uv.Screen, model ViewModel, location *time.Location, styles renderStyles) []layerInteraction {
 	rect := model.Layout.Chats.Intersect(image.Rect(0, 0, model.Width, model.Height))
 	if rect.Empty() {
-		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}
+		return nil
 	}
 
-	pane := buildPane(rect, "Chats", model.Focus == FocusChats, "pane:chats", FocusChats, styles)
-	if pane.Layer == nil {
-		return pane
+	interactions, ok := drawPane(scr, rect, "Chats", model.Focus == FocusChats, "pane:chats", FocusChats, styles)
+	if !ok {
+		return nil
 	}
 
 	inner := rect.Inset(1)
 	if inner.Empty() {
-		return pane
+		return interactions
 	}
-
-	interactions := append([]layerInteraction(nil), pane.Interactions...)
 
 	rowsTop := inner.Min.Y
 	switch {
 	case model.ChatsError != nil:
-		pane.Layer.AddLayers(lipgloss.NewLayer(renderLine(styles.Error, model.ChatsError.Message, inner.Dx())).
-			X(inner.Min.X - rect.Min.X).Y(rowsTop - rect.Min.Y).Z(zContent))
+		drawLine(scr, inner.Min.X, rowsTop, inner.Dx(), model.ChatsError.Message, styles.UV.Error)
 		if len(model.Chats) == 0 {
-			return surfaceResult{Layer: pane.Layer, Rect: pane.Rect, Interactions: interactions, Cursor: pane.Cursor}
+			return interactions
 		}
 		rowsTop++
 	case model.ChatsLoading:
-		pane.Layer.AddLayers(lipgloss.NewLayer(renderLine(styles.Muted, "Loading chats...", inner.Dx())).
-			X(inner.Min.X - rect.Min.X).Y(rowsTop - rect.Min.Y).Z(zContent))
+		drawLine(scr, inner.Min.X, rowsTop, inner.Dx(), "Loading chats...", styles.UV.Muted)
 		if len(model.Chats) == 0 {
-			return surfaceResult{Layer: pane.Layer, Rect: pane.Rect, Interactions: interactions, Cursor: pane.Cursor}
+			return interactions
 		}
 		rowsTop++
 	case model.ChatsLoaded && len(model.Chats) == 0:
-		pane.Layer.AddLayers(lipgloss.NewLayer(renderLine(styles.Muted, "No chats", inner.Dx())).
-			X(inner.Min.X - rect.Min.X).Y(rowsTop - rect.Min.Y).Z(zContent))
-		return surfaceResult{Layer: pane.Layer, Rect: pane.Rect, Interactions: interactions, Cursor: pane.Cursor}
+		drawLine(scr, inner.Min.X, rowsTop, inner.Dx(), "No chats", styles.UV.Muted)
+		return interactions
 	}
 
 	capacity := max(0, (inner.Max.Y-rowsTop)/chatRowHeight)
 	if capacity == 0 {
-		return surfaceResult{Layer: pane.Layer, Rect: pane.Rect, Interactions: interactions, Cursor: pane.Cursor}
+		return interactions
 	}
 
 	focused := -1
@@ -69,9 +61,6 @@ func buildChatsLayer(model ViewModel, location *time.Location, styles renderStyl
 			selected = index
 		}
 	}
-	// Focus drives the chat-list viewport. The selected row is only a fallback
-	// for compatibility with standalone render models that do not publish a
-	// focused row.
 	visible := focused
 	if visible < 0 {
 		visible = selected
@@ -81,41 +70,26 @@ func buildChatsLayer(model ViewModel, location *time.Location, styles renderStyl
 		start = visible - capacity + 1
 	}
 
-	for index := start; index < min(len(model.Chats), start+capacity); index++ {
+	end := min(len(model.Chats), start+capacity)
+	for index := start; index < end; index++ {
 		row := model.Chats[index]
 		y := rowsTop + (index-start)*chatRowHeight
 		rowRect := image.Rect(inner.Min.X, y, inner.Max.X, min(inner.Max.Y, y+chatRowHeight))
-		rowSurface := buildChatRowLayer(row, rowRect, location, styles)
-		if rowSurface.Layer == nil {
-			continue
-		}
-		// Reset the row root to pane-local coordinates; interactions stay
-		// absolute so standalone and nested geometry share one source.
-		rowSurface.Layer.X(rowRect.Min.X - rect.Min.X).Y(rowRect.Min.Y - rect.Min.Y)
-		pane.Layer.AddLayers(rowSurface.Layer)
-		interactions = append(interactions, rowSurface.Interactions...)
+		rowInteractions := drawChatRow(scr, row, rowRect, location, styles)
+		interactions = append(interactions, rowInteractions...)
 	}
 
-	return surfaceResult{Layer: pane.Layer, Rect: pane.Rect, Interactions: interactions, Cursor: pane.Cursor}
+	return interactions
 }
 
-// buildChatRowLayer builds one chat row surface at the absolute rect.Min. The
-// root is a fixed full-row background with the chat ID; children (avatar and
-// text lines) are positioned locally inside the row. Interactions are absolute.
-// An empty rect returns a zero surface with a hidden cursor.
-func buildChatRowLayer(row ChatRow, rect image.Rectangle, location *time.Location, styles renderStyles) surfaceResult {
+func drawChatRow(scr uv.Screen, row ChatRow, rect image.Rectangle, location *time.Location, styles renderStyles) []layerInteraction {
 	if rect.Empty() {
-		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}
+		return nil
 	}
 
-	rootStyle := styles.Panel
 	if row.Focused {
-		rootStyle = styles.Selected
+		drawFilledRect(scr, rect, styles.UV.Selected)
 	}
-	rootContent := rootStyle.Width(rect.Dx()).Height(rect.Dy()).Render("")
-	root := lipgloss.NewLayer(rootContent).
-		ID(fmt.Sprintf("chat:%d", row.Chat.ID)).
-		X(rect.Min.X).Y(rect.Min.Y).Z(zRowBackground)
 
 	interactions := []layerInteraction{{
 		ID:        fmt.Sprintf("chat:%d", row.Chat.ID),
@@ -127,27 +101,19 @@ func buildChatRowLayer(row ChatRow, rect image.Rectangle, location *time.Locatio
 		WheelDown: ActionReceived{Action: SelectNext},
 	}}
 
-	avatarLocal := image.Rect(0, 0, min(rect.Dx(), 6), min(rect.Dy(), 3))
-	textX := min(rect.Dx(), avatarLocal.Max.X+1)
+	avatarRect := image.Rect(rect.Min.X, rect.Min.Y, min(rect.Max.X, rect.Min.X+6), min(rect.Max.Y, rect.Min.Y+3))
+	textX := min(rect.Dx(), avatarRect.Dx()+1)
 
-	// Avatar. On retry the avatar root moves to zControl, gets an ID, and
-	// carries a clipped Retry text child on its bottom row.
-	avatarZ := zContent
-	if row.AvatarError != nil {
-		avatarZ = zControl
-	}
-	if avatarLayer := buildAvatarLayer(avatarLocal, row.Avatar, row.AvatarKey, row.Chat.Title, styles, avatarZ); avatarLayer != nil {
-		if row.AvatarError != nil {
-			avatarLayer.ID(fmt.Sprintf("chat-avatar-retry:%d", row.Chat.ID))
-			retry := ansi.Truncate("Retry", avatarLocal.Dx(), "")
-			avatarLayer.AddLayers(lipgloss.NewLayer(styles.Error.Render(retry)).
-				X(0).Y(avatarLocal.Dy() - 1).Z(zControl + 2))
-		}
-		root.AddLayers(avatarLayer)
+	if drawAvatar(scr, avatarRect, row.Avatar, row.AvatarKey, row.Chat.Title, styles) && row.AvatarError != nil {
+		drawText(scr, avatarRect.Min.X, avatarRect.Max.Y-1, avatarRect.Dx(), "Retry", styles.UV.Error)
+		interactions = append(interactions, layerInteraction{
+			ID:    fmt.Sprintf("chat-avatar-retry:%d", row.Chat.ID),
+			Rect:  avatarRect,
+			Z:     zControl,
+			Click: ActionReceived{Action: Retry, AvatarKey: row.AvatarKey},
+		})
 	}
 
-	// Title, preview, and metadata lines. A supported cloud draft replaces
-	// the last-message preview without exposing reply/message identifiers.
 	preview := row.Chat.LastMessage
 	timestamp := row.Chat.LastMessageAt
 	hasDraft := row.Draft.Text != "" || row.Draft.ReplyToMessageID > 0
@@ -161,46 +127,34 @@ func buildChatRowLayer(row ChatRow, rect image.Rectangle, location *time.Locatio
 			timestamp = row.Draft.Date
 		}
 	}
-	titleStyle := styles.Emphasis
+
+	titleStyle := styles.UV.Emphasis
 	if row.Selected {
-		titleStyle = styles.Accent
+		titleStyle = styles.UV.Accent
 	}
-	previewStyle := styles.Panel
+	previewStyle := styles.UV.Panel
 	if hasDraft {
-		previewStyle = styles.Emphasis
+		previewStyle = styles.UV.Emphasis
 	}
-	metadataStyle := styles.Muted
+	metadataStyle := styles.UV.Muted
 	if row.Focused {
-		titleStyle = titleStyle.Background(rgba(selectedColor))
-		previewStyle = previewStyle.Background(rgba(selectedColor))
-		metadataStyle = metadataStyle.Background(rgba(selectedColor))
+		selBg := rgba(selectedColor)
+		titleStyle.Bg = selBg
+		previewStyle.Bg = selBg
+		metadataStyle.Bg = selBg
 	}
+
 	width := rect.Dx() - textX
-	if width > 0 {
-		if rect.Dy() >= 1 {
-			root.AddLayers(lipgloss.NewLayer(renderLine(titleStyle, row.Chat.Title, width)).X(textX).Y(0).Z(zContent))
-		}
+	if width > 0 && rect.Dy() >= 1 {
+		drawText(scr, rect.Min.X+textX, rect.Min.Y, width, row.Chat.Title, titleStyle)
 		if rect.Dy() >= 2 {
-			root.AddLayers(lipgloss.NewLayer(renderLine(previewStyle, preview, width)).X(textX).Y(1).Z(zContent))
+			drawText(scr, rect.Min.X+textX, rect.Min.Y+1, width, preview, previewStyle)
 		}
 		if rect.Dy() >= 3 {
-			root.AddLayers(lipgloss.NewLayer(renderLine(metadataStyle, chatMetadataSurface(timestamp, row.Chat.UnreadCount, row.Chat.UnreadMentionCount, row.Chat.Muted, location), width)).X(textX).Y(2).Z(zContent))
+			meta := chatMetadataSurface(timestamp, row.Chat.UnreadCount, row.Chat.UnreadMentionCount, row.Chat.Muted, location)
+			drawText(scr, rect.Min.X+textX, rect.Min.Y+2, width, meta, metadataStyle)
 		}
 	}
 
-	if row.AvatarError != nil {
-		interactions = append(interactions, layerInteraction{
-			ID:    fmt.Sprintf("chat-avatar-retry:%d", row.Chat.ID),
-			Rect:  avatarLocal.Add(rect.Min),
-			Z:     zControl,
-			Click: ActionReceived{Action: Retry, AvatarKey: row.AvatarKey},
-		})
-	}
-
-	return surfaceResult{
-		Layer:        root,
-		Rect:         rect,
-		Interactions: interactions,
-		Cursor:       renderCursor{X: -1, Y: -1},
-	}
+	return interactions
 }

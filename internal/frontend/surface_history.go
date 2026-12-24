@@ -4,22 +4,17 @@ import (
 	"image"
 	"time"
 
-	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/zylen-det/tuilegram/internal/domain"
 	"github.com/zylen-det/tuilegram/internal/media/thumbnail"
 )
 
-// buildHistoryLayer builds the conversation history surface: a pane background
-// root with one absolute interaction, an optional error/loading/empty state,
-// and bottom-aligned message groups. The viewport rect is first intersected
-// with the model bounds. All children use coordinates local to the history
-// root; interactions stay absolute.
-//
-// Rect is the absolute history viewport rectangle. An empty intersection
-// returns a zero surface with a hidden cursor.
-func buildHistoryLayer(
+// drawHistory draws the conversation history surface directly onto scr
+// within rect and returns its absolute interactions and inline placements.
+func drawHistory(
+	scr uv.Screen,
 	model ViewModel,
-	rect image.Rectangle, // absolute history viewport
+	rect image.Rectangle,
 	location *time.Location,
 	styles renderStyles,
 ) surfaceResult {
@@ -28,10 +23,6 @@ func buildHistoryLayer(
 	if rect.Empty() {
 		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}
 	}
-
-	rootContent := renderEmptyBox(styles.Panel, rect.Dx(), rect.Dy())
-	root := lipgloss.NewLayer(rootContent).X(rect.Min.X).Y(rect.Min.Y).Z(zPaneBackground)
-	root.ID("conversation:history")
 
 	interactions := []layerInteraction{{
 		ID:        "conversation:history",
@@ -42,24 +33,25 @@ func buildHistoryLayer(
 		WheelDown: ActionReceived{Action: PageDown},
 	}}
 
-	// Content rect is a mutable copy; each consumed state row shrinks it.
 	content := rect
 	width := content.Dx()
 
-	// Error state consumes the first content row as a full-width retry child.
 	if model.HistoryError != nil {
-		errLocal := image.Rect(0, 0, width, 1)
-		interactions = append(interactions, addInteractive(root, rect.Min, errLocal, "conversation:history-retry", zControl,
-			renderLine(styles.Error, model.HistoryError.Message+"  Retry", width),
-			ActionReceived{Action: Retry}, ActionReceived{}, ActionReceived{}))
+		errRect := image.Rect(content.Min.X, content.Min.Y, content.Max.X, content.Min.Y+1)
+		drawLine(scr, errRect.Min.X, errRect.Min.Y, width, model.HistoryError.Message+"  Retry", styles.UV.Error)
+		interactions = append(interactions, layerInteraction{
+			ID:      "conversation:history-retry",
+			Rect:    errRect,
+			Z:       zControl,
+			Click:   ActionReceived{Action: Retry},
+			Primary: ActionReceived{Action: Retry},
+		})
 		content.Min.Y++
 		if content.Empty() {
-			return surfaceResult{Layer: root, Rect: rect, Interactions: interactions, Cursor: renderCursor{X: -1, Y: -1}}
+			return surfaceResult{Rect: rect, Interactions: interactions, Cursor: renderCursor{X: -1, Y: -1}}
 		}
 	}
 
-	// Empty group states: centered intrinsic message; mutually exclusive in
-	// that order. No extra hits and return.
 	if len(model.Groups) == 0 {
 		var text string
 		switch {
@@ -70,27 +62,23 @@ func buildHistoryLayer(
 		case model.HistoryDone:
 			text = "No messages"
 		default:
-			// Neither loading nor done: render nothing between the states.
-			return surfaceResult{Layer: root, Rect: rect, Interactions: interactions, Cursor: renderCursor{X: -1, Y: -1}}
+			return surfaceResult{Rect: rect, Interactions: interactions, Cursor: renderCursor{X: -1, Y: -1}}
 		}
 		displayTextWidth := min(width, displayWidth(text))
-		contentStr := renderLine(styles.Muted, text, displayTextWidth)
-		x := centeredX(width, displayTextWidth)
-		y := content.Min.Y - rect.Min.Y + content.Dy()/2
-		root.AddLayers(lipgloss.NewLayer(contentStr).X(x).Y(y).Z(zContent))
-		return surfaceResult{Layer: root, Rect: rect, Interactions: interactions, Cursor: renderCursor{X: -1, Y: -1}}
+		x := content.Min.X + centeredX(width, displayTextWidth)
+		y := content.Min.Y + content.Dy()/2
+		drawText(scr, x, y, displayTextWidth, text, styles.UV.Muted)
+		return surfaceResult{Rect: rect, Interactions: interactions, Cursor: renderCursor{X: -1, Y: -1}}
 	}
 
-	// Non-empty groups plus still loading: consume the first remaining row.
 	if model.HistoryLoading {
 		if content.Dy() <= 0 {
-			return surfaceResult{Layer: root, Rect: rect, Interactions: interactions, Cursor: renderCursor{X: -1, Y: -1}}
+			return surfaceResult{Rect: rect, Interactions: interactions, Cursor: renderCursor{X: -1, Y: -1}}
 		}
-		root.AddLayers(lipgloss.NewLayer(renderLine(styles.Muted, "Loading older messages...", width)).
-			X(0).Y(content.Min.Y - rect.Min.Y).Z(zContent))
+		drawText(scr, content.Min.X, content.Min.Y, width, "Loading older messages...", styles.UV.Muted)
 		content.Min.Y++
 		if content.Empty() {
-			return surfaceResult{Layer: root, Rect: rect, Interactions: interactions, Cursor: renderCursor{X: -1, Y: -1}}
+			return surfaceResult{Rect: rect, Interactions: interactions, Cursor: renderCursor{X: -1, Y: -1}}
 		}
 	}
 
@@ -105,14 +93,10 @@ func buildHistoryLayer(
 
 	selection := messageSelection{ChatID: model.SelectedMessageChat, MessageID: model.SelectedMessage}
 	buildGroup := func(group RenderedMessageGroup) messageGroupResult {
-		return buildMessageGroupLayer(group, width, location, selection, inlineThumbnailsByID, styles)
+		return buildMessageGroupRows(group, width, location, selection, inlineThumbnailsByID)
 	}
 	results := buildVisibleHistoryResults(groups, content.Dy(), model.HistoryFollowSelection, selection, buildGroup)
 
-	// Bottom-up placement over the content rect. One blank separator row is
-	// background only and never gets a layer or interaction. Keyboard message
-	// navigation centers the selected message while there is overflow on both
-	// sides; near either end it clamps to the content edge without blank rows.
 	cursor := content.Max.Y
 	if model.HistoryFollowSelection {
 		cursor = centeredHistoryCursor(results, content)
@@ -129,30 +113,16 @@ func buildHistoryLayer(
 		if !visible.Empty() {
 			startRow := visible.Min.Y - fullRect.Min.Y
 			endRow := visible.Max.Y - fullRect.Min.Y
-			fragment := result
-			if startRow != 0 || endRow != result.Height {
-				fragment = sliceMessageGroupLayer(result, startRow, endRow, styles, inlineThumbnailsByID)
+			localInteractions, groupInline := drawMessageGroup(scr, visible, result, startRow, endRow, styles, inlineThumbnailsByID)
+			for _, li := range localInteractions {
+				interactions = append(interactions, layerInteraction{
+					ID:    li.ID,
+					Rect:  li.Rect.Add(visible.Min),
+					Z:     li.Z,
+					Click: li.Click,
+				})
 			}
-			if fragment.Layer != nil {
-				fragmentPosX := visible.Min.X - rect.Min.X
-				fragmentPosY := visible.Min.Y - rect.Min.Y
-				fragment.Layer.X(fragmentPosX).Y(fragmentPosY)
-				root.AddLayers(fragment.Layer)
-				// Translate each local interaction by visible.Min to absolute.
-				for _, li := range fragment.LocalInteractions {
-					interactions = append(interactions, layerInteraction{
-						ID:    li.ID,
-						Rect:  li.Rect.Add(visible.Min),
-						Z:     li.Z,
-						Click: li.Click,
-					})
-				}
-			}
-			// Kitty inline thumbnails: translate each full-group-local
-			// placement (already gated to the fully visible slice) to absolute
-			// viewport cells. Both full groups and sliced fragments anchor
-			// against the full group's top-left.
-			for _, placement := range fragment.Inline {
+			for _, placement := range groupInline {
 				inline = append(inline, inlinePlacement{
 					ImageID: placement.ImageID,
 					X:       fullRect.Min.X + placement.X,
@@ -170,7 +140,6 @@ func buildHistoryLayer(
 	}
 
 	return surfaceResult{
-		Layer:        root,
 		Rect:         rect,
 		Interactions: interactions,
 		Cursor:       renderCursor{X: -1, Y: -1},

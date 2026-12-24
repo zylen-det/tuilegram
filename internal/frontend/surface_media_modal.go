@@ -3,20 +3,20 @@ package frontend
 import (
 	"image"
 
-	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 )
 
-// buildMediaModalLayer builds the media modal as a real Lipgloss layer surface
-// and the Kitty overlay request describing the same content rectangle. Geometry
-// is owned entirely by modalSurfaceRectangles; the returned Frame and Content
-// are the sole geometry authority for both the text shell and the overlay.
+// drawMediaModal draws the media modal directly onto scr and returns the Kitty
+// overlay request describing the same content rectangle. Geometry is owned
+// entirely by modalSurfaceRectangles; the returned Frame and Content are the
+// sole geometry authority for both the text shell and the overlay.
 //
 // The frame, title, and close always render. Content text is shown only for the
 // loading and error shells; a ready modal keeps the text shell empty so the
 // Kitty image fills the content rectangle. Outside-frame rectangles are virtual
-// close interactions with no visual Layer.
-func buildMediaModalLayer(model ViewModel, styles renderStyles) (surfaceResult, overlayRequest) {
+// close interactions with no visual drawing.
+func drawMediaModal(scr uv.Screen, model ViewModel, styles renderStyles) (surfaceResult, overlayRequest) {
 	if model.Modal == nil || model.Width <= 0 || model.Height <= 0 {
 		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}, overlayRequest{}
 	}
@@ -43,43 +43,32 @@ func buildMediaModalLayer(model ViewModel, styles renderStyles) (surfaceResult, 
 		model.Focus != FocusAuth
 	request.Ready = ready
 
-	// Frame root: absolute at Frame.Min, no ID. Use the actual rounded Style
-	// box or degrade to an exact Panel box when the border geometry is too small.
-	var rootContent string
-	if frame.Dx() >= 3 && frame.Dy() >= 3 {
-		rootContent = styles.Panel.
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(styles.FocusedBorder.GetForeground()).
-			BorderBackground(styles.FocusedBorder.GetBackground()).
-			Width(frame.Dx()).
-			Height(frame.Dy()).
-			Render("")
-	} else {
-		rootContent = renderEmptyBox(styles.Panel, frame.Dx(), frame.Dy())
-	}
-	root := lipgloss.NewLayer(rootContent).X(frame.Min.X).Y(frame.Min.Y).Z(zModalFrame)
+	drawModalFrame(scr, frame, styles)
 
 	var interactions []layerInteraction
 
-	// Title: intrinsic child at local (2,0), clipped strictly before the close
+	// Title: at (frame.Min.X+2, frame.Min.Y), clipped strictly before the close
 	// cell so it never overwrites the top-right border/close corner.
 	titleWidth := frame.Dx() - 4
 	if titleWidth > 0 && model.Modal.Title != "" {
 		clipped := ansi.Truncate(model.Modal.Title, titleWidth, "")
 		if clipped != "" {
-			root.AddLayers(lipgloss.NewLayer(styles.Title.Render(clipped)).X(2).Y(0).Z(zModalContent))
+			drawText(scr, frame.Min.X+2, frame.Min.Y, titleWidth, clipped, styles.UV.Title)
 		}
 	}
 
 	// Close control: exact 1-cell at the top-right interior, click Close.
-	closeLocal := image.Rect(frame.Max.X-2, frame.Min.Y, frame.Max.X-1, frame.Min.Y+1).
-		Intersect(frame).Sub(frame.Min)
-	if !closeLocal.Empty() {
-		closeContent := renderLine(styles.Accent, "×", 1)
-		interactions = append(interactions, addInteractive(
-			root, frame.Min, closeLocal, "media:close", zModalControl, closeContent,
-			ActionReceived{Action: Close}, ActionReceived{}, ActionReceived{},
-		))
+	closeAbs := image.Rect(frame.Max.X-2, frame.Min.Y, frame.Max.X-1, frame.Min.Y+1).
+		Intersect(frame)
+	if !closeAbs.Empty() {
+		drawText(scr, closeAbs.Min.X, closeAbs.Min.Y, closeAbs.Dx(), "×", styles.UV.Accent)
+		interactions = append(interactions, layerInteraction{
+			ID:      "media:close",
+			Rect:    closeAbs,
+			Z:       zModalControl,
+			Click:   ActionReceived{Action: Close},
+			Primary: ActionReceived{Action: Close},
+		})
 	}
 
 	// Outside-frame virtual close interactions: four absolute rectangles covering
@@ -118,15 +107,13 @@ func buildMediaModalLayer(model ViewModel, styles renderStyles) (surfaceResult, 
 			textWidth := min(displayWidth(text), content.Dx())
 			x := content.Min.X + centeredX(content.Dx(), textWidth)
 			y := content.Min.Y + content.Dy()/2
-			root.AddLayers(lipgloss.NewLayer(renderLine(styles.Muted, text, textWidth)).
-				X(x - frame.Min.X).Y(y - frame.Min.Y).Z(zModalContent))
+			drawText(scr, x, y, textWidth, text, styles.UV.Muted)
 		case model.Modal.Error != nil:
 			message := model.Modal.Error.Message
 			messageWidth := min(displayWidth(message), content.Dx())
 			messageX := content.Min.X + centeredX(content.Dx(), messageWidth)
 			y := content.Min.Y + max(0, content.Dy()/2-1)
-			root.AddLayers(lipgloss.NewLayer(renderLine(styles.Error, message, messageWidth)).
-				X(messageX - frame.Min.X).Y(y - frame.Min.Y).Z(zModalContent))
+			drawText(scr, messageX, y, messageWidth, message, styles.UV.Error)
 
 			// Retry: fixed exact visual interaction, clipped/centered within Content.
 			retryText := "Retry"
@@ -134,20 +121,22 @@ func buildMediaModalLayer(model ViewModel, styles renderStyles) (surfaceResult, 
 			retryY := min(content.Max.Y-1, y+2)
 			if retryWidth > 0 && retryY >= content.Min.Y && retryY < content.Max.Y {
 				retryX := content.Min.X + centeredX(content.Dx(), retryWidth)
-				retryLocal := image.Rect(retryX, retryY, retryX+retryWidth, retryY+1).Sub(frame.Min)
-				if !retryLocal.Empty() {
-					interactions = append(interactions, addInteractive(
-						root, frame.Min, retryLocal, "media:retry", zModalControl,
-						renderLine(styles.Accent, retryText, retryWidth),
-						ActionReceived{Action: Retry}, ActionReceived{}, ActionReceived{},
-					))
+				retryAbs := image.Rect(retryX, retryY, retryX+retryWidth, retryY+1)
+				if !retryAbs.Empty() {
+					drawText(scr, retryAbs.Min.X, retryAbs.Min.Y, retryAbs.Dx(), retryText, styles.UV.Accent)
+					interactions = append(interactions, layerInteraction{
+						ID:      "media:retry",
+						Rect:    retryAbs,
+						Z:       zModalControl,
+						Click:   ActionReceived{Action: Retry},
+						Primary: ActionReceived{Action: Retry},
+					})
 				}
 			}
 		}
 	}
 
 	return surfaceResult{
-		Layer:        root,
 		Rect:         frame,
 		Interactions: interactions,
 		Cursor:       renderCursor{X: -1, Y: -1},

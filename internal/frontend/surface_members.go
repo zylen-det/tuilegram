@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/zylen-det/tuilegram/internal/domain"
 	"github.com/zylen-det/tuilegram/internal/media/pixel"
 )
@@ -40,14 +41,14 @@ func membersTitle(members *MembersState) string {
 	return "Members"
 }
 
-func buildMembersLayer(model ViewModel, styles renderStyles) surfaceResult {
+func drawMembersModal(scr uv.Screen, model ViewModel, styles renderStyles) surfaceResult {
 	if model.Members == nil {
 		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}
 	}
 	bounds := image.Rect(0, 0, model.Width, model.Height)
 	width := membersFrame(bounds).Dx()
 	rows := displayedMembersRows(model, styles.Dim)
-	return buildListModalWidth(bounds, membersTitle(model.Members), rows, styles, width)
+	return drawListModalWidth(scr, bounds, membersTitle(model.Members), rows, styles, width)
 }
 
 // displayedMembersRows is the single row source for the one Members modal:

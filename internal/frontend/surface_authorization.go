@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -48,11 +48,10 @@ func authorizationInputRect(bounds image.Rectangle) image.Rectangle {
 	return image.Rect(inputX, inputY, inputX+frameWidth-4, inputY+1)
 }
 
-// buildAuthorizationLayer builds the authorization surface as a real rounded
-// Style frame root at absolute frame Min with nested content children. It
-// returns the surface root plus the absolute cursor when visible. The layer
-// has no interactions.
-func buildAuthorizationLayer(bounds image.Rectangle, data authorizationData, styles renderStyles, authorizationView ...string) surfaceResult {
+// drawAuthorization draws the authorization surface directly onto scr within a
+// centered rounded frame. It returns the surface rect plus the absolute cursor
+// when visible. The surface has no interactions.
+func drawAuthorization(scr uv.Screen, bounds image.Rectangle, data authorizationData, styles renderStyles, authorizationView ...string) surfaceResult {
 	if !authorizationBoundsUsable(bounds) {
 		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}
 	}
@@ -61,61 +60,60 @@ func buildAuthorizationLayer(bounds image.Rectangle, data authorizationData, sty
 	frameHeight := min(9, bounds.Dy())
 	frameX := bounds.Min.X + (bounds.Dx()-frameWidth)/2
 	frameY := bounds.Min.Y + (bounds.Dy()-frameHeight)/2
+	frame := image.Rect(frameX, frameY, frameX+frameWidth, frameY+frameHeight)
 
-	frameContent := styles.Panel.
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(rgba(focusedBorderColor)).
-		Width(frameWidth).
-		Height(frameHeight).
-		Render("")
-	frame := lipgloss.NewLayer(frameContent).X(frameX).Y(frameY).Z(zAuthFrame)
+	drawModalFrame(scr, frame, styles)
 
 	innerWidth := frameWidth - 4
 	inputRect := authorizationInputRect(bounds)
 
-	// Title sits on the top border row. Clip without padding: a fixed-width
-	// title layer would cover the remaining horizontal border with spaces.
-	frame.AddLayers(lipgloss.NewLayer(styles.Title.Render(ansi.Truncate("Authorization", max(0, innerWidth), ""))).X(2).Y(0).Z(zAuthContent))
+	// Title sits on the top border row. Clip without padding so it does not
+	// overwrite the remaining horizontal border.
+	if innerWidth > 0 {
+		drawText(scr, frameX+2, frameY, innerWidth, "Authorization", styles.UV.Title)
+	}
 
 	cursor := renderCursor{X: -1, Y: -1}
 
 	if data.Status != "" {
 		// Submitted prompts remain visible as a non-interactive progress state
 		// until Telegram requests the next value or completes authorization.
-		frame.AddLayers(lipgloss.NewLayer(renderLine(styles.Emphasis, data.Label, innerWidth)).X(2).Y(1).Z(zAuthContent))
-		frame.AddLayers(lipgloss.NewLayer(renderLine(styles.Accent, data.Status, innerWidth)).X(2).Y(3).Z(zAuthContent))
-		frame.AddLayers(lipgloss.NewLayer(renderLine(styles.Muted, "Please wait for Telegram", innerWidth)).X(2).Y(5).Z(zAuthContent))
+		drawText(scr, frameX+2, frameY+1, innerWidth, data.Label, styles.UV.Emphasis)
+		drawText(scr, frameX+2, frameY+3, innerWidth, data.Status, styles.UV.Accent)
+		drawText(scr, frameX+2, frameY+5, innerWidth, "Please wait for Telegram", styles.UV.Muted)
 	} else if data.Waiting {
 		// Waiting state: no input field or cursor.
-		frame.AddLayers(lipgloss.NewLayer(renderLine(styles.Emphasis, "Connecting to Telegram", innerWidth)).X(2).Y(2).Z(zAuthContent))
-		frame.AddLayers(lipgloss.NewLayer(renderLine(styles.Muted, "Waiting for authorization", innerWidth)).X(2).Y(4).Z(zAuthContent))
+		drawText(scr, frameX+2, frameY+2, innerWidth, "Connecting to Telegram", styles.UV.Emphasis)
+		drawText(scr, frameX+2, frameY+4, innerWidth, "Waiting for authorization", styles.UV.Muted)
 	} else if len(authorizationView) > 0 {
 		// Production cut-over: embed the injected Huh Input View in the shared
 		// input rect. The legacy Prompt.Input display, placeholder and terminal
 		// cursor are suppressed; an empty injected view stays empty and never
 		// falls back to data.Input.
-		frame.AddLayers(lipgloss.NewLayer(renderLine(styles.Emphasis, data.Label, innerWidth)).X(2).Y(1).Z(zAuthContent))
-		frame.AddLayers(lipgloss.NewLayer(renderLine(styles.Muted, data.Guidance, innerWidth)).X(2).Y(2).Z(zAuthContent))
+		drawText(scr, frameX+2, frameY+1, innerWidth, data.Label, styles.UV.Emphasis)
+		drawText(scr, frameX+2, frameY+2, innerWidth, data.Guidance, styles.UV.Muted)
 
-		frame.AddLayers(lipgloss.NewLayer(clipAuthorizationInputView(authorizationView[0], inputRect.Dx())).X(inputRect.Min.X - frameX).Y(inputRect.Min.Y - frameY).Z(zAuthContent))
+		clipped := clipAuthorizationInputView(authorizationView[0], inputRect.Dx())
+		if clipped != "" && !inputRect.Empty() {
+			uv.NewStyledString(clipped).Draw(scr, inputRect)
+		}
 
-		frame.AddLayers(lipgloss.NewLayer(renderLine(styles.Muted, "Enter: continue   Backspace: delete   Ctrl-C: quit", innerWidth)).X(2).Y(5).Z(zAuthContent))
+		drawText(scr, frameX+2, frameY+5, innerWidth, "Enter: continue   Backspace: delete   Ctrl-C: quit", styles.UV.Muted)
 		if data.Submitted {
-			frame.AddLayers(lipgloss.NewLayer(renderLine(styles.Accent, "Input accepted; waiting for authorization", innerWidth)).X(2).Y(6).Z(zAuthContent))
+			drawText(scr, frameX+2, frameY+6, innerWidth, "Input accepted; waiting for authorization", styles.UV.Accent)
 		}
 	} else {
-		frame.AddLayers(lipgloss.NewLayer(renderLine(styles.Emphasis, data.Label, innerWidth)).X(2).Y(1).Z(zAuthContent))
-		frame.AddLayers(lipgloss.NewLayer(renderLine(styles.Muted, data.Guidance, innerWidth)).X(2).Y(2).Z(zAuthContent))
+		drawText(scr, frameX+2, frameY+1, innerWidth, data.Label, styles.UV.Emphasis)
+		drawText(scr, frameX+2, frameY+2, innerWidth, data.Guidance, styles.UV.Muted)
 
 		displayed, cursorOffset := authorizationDisplay(data, innerWidth)
-		// The input field removes styles.Input's foreground so its text inherits
-		// tea.View.ForegroundColor. With no background rule it uses the terminal's
-		// default background while remaining exactly innerWidth cells wide.
-		frame.AddLayers(lipgloss.NewLayer(renderLine(styles.Input.UnsetForeground(), displayed, inputRect.Dx())).X(inputRect.Min.X - frameX).Y(inputRect.Min.Y - frameY).Z(zAuthContent))
+		// The input field leaves foreground unset so its text inherits
+		// tea.View.ForegroundColor while remaining inside inputRect.
+		drawText(scr, inputRect.Min.X, inputRect.Min.Y, inputRect.Dx(), displayed, uv.Style{})
 
-		frame.AddLayers(lipgloss.NewLayer(renderLine(styles.Muted, "Enter: continue   Backspace: delete   Ctrl-C: quit", innerWidth)).X(2).Y(5).Z(zAuthContent))
+		drawText(scr, frameX+2, frameY+5, innerWidth, "Enter: continue   Backspace: delete   Ctrl-C: quit", styles.UV.Muted)
 		if data.Submitted {
-			frame.AddLayers(lipgloss.NewLayer(renderLine(styles.Accent, "Input accepted; waiting for authorization", innerWidth)).X(2).Y(6).Z(zAuthContent))
+			drawText(scr, frameX+2, frameY+6, innerWidth, "Input accepted; waiting for authorization", styles.UV.Accent)
 		}
 
 		// Visible cursor at the absolute end of the displayed input, clamped
@@ -125,8 +123,7 @@ func buildAuthorizationLayer(bounds image.Rectangle, data authorizationData, sty
 	}
 
 	return surfaceResult{
-		Layer:   frame,
-		Rect:    image.Rect(frameX, frameY, frameX+frameWidth, frameY+frameHeight),
+		Rect:    frame,
 		Cursor:  cursor,
 		IsModal: true,
 	}
@@ -160,34 +157,27 @@ func authorizationDisplay(data authorizationData, innerWidth int) (displayed str
 	return displayed, displayWidth(displayed)
 }
 
-// composeAuthorization is the standalone-auth frame path. It creates one exact
-// full-size root using newRenderStyles(false).Base, attaches the authorization
-// surface, creates one compositor, renders once, and returns no hits/overlay.
+// composeAuthorization is the standalone-auth frame path. It draws the
+// authorization surface directly onto a fresh screen buffer and returns no
+// hits/overlay.
 func composeAuthorization(bounds image.Rectangle, data authorizationData) frameResult {
 	if !authorizationBoundsUsable(bounds) {
 		return frameResult{Cursor: renderCursor{X: -1, Y: -1}}
 	}
 
 	styles := newRenderStyles(false)
-	rootContent := styles.Base.Width(bounds.Dx()).Height(bounds.Dy()).Render("")
-	root := lipgloss.NewLayer(rootContent).X(0).Y(0).Z(zFrame)
-
-	surface := buildAuthorizationLayer(bounds, data, styles)
-	root.AddLayers(surface.Layer)
-
-	compositor := lipgloss.NewCompositor(root)
-	content := compositor.Render()
+	scr := uv.NewScreenBuffer(bounds.Dx(), bounds.Dy())
+	surface := drawAuthorization(scr, bounds, data, styles)
 
 	return frameResult{
-		Content:    content,
-		Hits:       nil,
-		Cursor:     surface.Cursor,
-		Overlay:    overlayRequest{},
-		Compositor: compositor,
+		Content: uv.TrimSpace(scr.Render()),
+		Hits:    nil,
+		Cursor:  surface.Cursor,
+		Overlay: overlayRequest{},
 	}
 }
 
-// composeTooSmall renders a full-size root with a centered warning line for
+// composeTooSmall renders a full-size screen with a centered warning line for
 // viewports below the minimum. It returns no hits/cursor/overlay. Zero or
 // negative bounds return an empty frame safely.
 func composeTooSmall(bounds image.Rectangle, message string) frameResult {
@@ -196,23 +186,16 @@ func composeTooSmall(bounds image.Rectangle, message string) frameResult {
 	}
 
 	styles := newRenderStyles(false)
-	rootContent := styles.Base.Width(bounds.Dx()).Height(bounds.Dy()).Render("")
-	root := lipgloss.NewLayer(rootContent).X(0).Y(0).Z(zFrame)
-
+	scr := uv.NewScreenBuffer(bounds.Dx(), bounds.Dy())
 	lineWidth := min(bounds.Dx(), displayWidth(message))
-	x := bounds.Min.X + centeredX(bounds.Dx(), lineWidth)
-	y := bounds.Min.Y + bounds.Dy()/2
-	warning := renderLine(styles.Warning, message, lineWidth)
-	root.AddLayers(lipgloss.NewLayer(warning).X(x).Y(y).Z(zAuthContent))
-
-	compositor := lipgloss.NewCompositor(root)
-	content := compositor.Render()
+	x := centeredX(bounds.Dx(), lineWidth)
+	y := bounds.Dy() / 2
+	drawText(scr, x, y, lineWidth, message, styles.UV.Warning)
 
 	return frameResult{
-		Content:    content,
-		Hits:       nil,
-		Cursor:     renderCursor{X: -1, Y: -1},
-		Overlay:    overlayRequest{},
-		Compositor: compositor,
+		Content: uv.TrimSpace(scr.Render()),
+		Hits:    nil,
+		Cursor:  renderCursor{X: -1, Y: -1},
+		Overlay: overlayRequest{},
 	}
 }

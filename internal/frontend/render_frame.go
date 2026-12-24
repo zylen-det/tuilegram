@@ -5,7 +5,7 @@ import (
 	"image"
 	"time"
 
-	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
 // renderCursor is the absolute viewport cell coordinate of the text cursor.
@@ -34,7 +34,6 @@ type layerInteraction struct {
 // IsModal marks an opaque modal frame that should hide inline thumbnails
 // via clipInlinePlacementsWithOverlay; see composeApplication.
 type surfaceResult struct {
-	Layer        *lipgloss.Layer
 	Rect         image.Rectangle
 	Interactions []layerInteraction
 	Cursor       renderCursor
@@ -74,37 +73,24 @@ type overlayRequest struct {
 
 // frameResult is the fully composed application frame.
 type frameResult struct {
-	Content    string
-	Hits       HitMap
-	Cursor     renderCursor
-	Overlay    overlayRequest
-	Inline     []inlinePlacement
-	Compositor *lipgloss.Compositor // retained internally for architecture tests
+	Content string
+	Hits    HitMap
+	Cursor  renderCursor
+	Overlay overlayRequest
+	Inline  []inlinePlacement
 }
 
-// Global Lipgloss Z tiers. Z is effectively global in the pinned v2.0.6
-// compositor (a child's Z is not added to its parent's Z), so every layer uses
-// an explicit global tier. Layers sharing a tier must not overlap.
+// Interaction Z tiers used by compileHits to order overlapping hit regions.
 const (
-	zFrame            = 0
-	zStatus           = 10
 	zPane             = 20
 	zPaneBackground   = 21
 	zRowBackground    = 30
-	zCardFrame        = 35
-	zContent          = 40
 	zControl          = 50
-	zToastFrame       = 60
-	zToastContent     = 70
 	zCommandMenuFrame = 80
 	zCommandMenuRow   = 85
-	zCommandMenuText  = 90
 	zModalFrame       = 100
 	zModalRow         = 110
-	zModalContent     = 120
 	zModalControl     = 130
-	zAuthFrame        = 200
-	zAuthContent      = 210
 )
 
 // composeApplication is the full-size root/compositor assembler for the normal
@@ -158,42 +144,24 @@ func composeApplication(model ViewModel, location *time.Location, views ...edito
 
 	// Base dim: exactly one registered overlay being active dims the base panes.
 	baseStyles := newRenderStyles(stack.anyActive(ctx))
-	rootContent := baseStyles.Base.Width(model.Width).Height(model.Height).Render("")
-	root := lipgloss.NewLayer(rootContent).X(0).Y(0).Z(zFrame)
-	ctx.root = root
 	ctx.styles = newRenderStyles(false)
 
+	scr := uv.NewScreenBuffer(model.Width, model.Height)
 	var interactions []layerInteraction
 	cursor := renderCursor{X: -1, Y: -1}
 
-	// Base surfaces in fixed order; append interactions in the same order.
-	status := buildStatusLayer(model, baseStyles)
-	if status.Layer != nil {
-		root.AddLayers(status.Layer)
-	}
-	interactions = append(interactions, status.Interactions...)
+	// Base surfaces draw directly into the ultraviolet screen canvas.
+	drawStatus(scr, model, baseStyles)
+	interactions = append(interactions, drawChats(scr, model, location, baseStyles)...)
 
-	chats := buildChatsLayer(model, location, baseStyles)
-	if chats.Layer != nil {
-		root.AddLayers(chats.Layer)
-	}
-	interactions = append(interactions, chats.Interactions...)
-
-	conversation := buildConversationLayer(model, location, baseStyles, selectedViews.Composer)
-	if conversation.Layer != nil {
-		root.AddLayers(conversation.Layer)
-	}
+	conversation := drawConversation(scr, model, location, baseStyles, selectedViews.Composer)
 	interactions = append(interactions, conversation.Interactions...)
 	if conversation.Cursor.Visible {
 		cursor = conversation.Cursor
 	}
 	inline := append([]inlinePlacement(nil), conversation.Inline...)
 
-	details := buildDetailsLayer(model, baseStyles)
-	if details.Layer != nil {
-		root.AddLayers(details.Layer)
-	}
-	interactions = append(interactions, details.Interactions...)
+	interactions = append(interactions, drawDetails(scr, model, baseStyles)...)
 
 	// The toast stays under a clean top layer: every registered overlay that
 	// declares toast suppression hides it. A reaction picker rebuilds it
@@ -201,33 +169,24 @@ func composeApplication(model ViewModel, location *time.Location, views ...edito
 	ctx.views = selectedViews
 	ctx.hasViews = len(views) > 0
 	if !stack.suppressesToast(ctx) {
-		toast := buildToastLayer(model, baseStyles)
-		if toast.Layer != nil {
-			root.AddLayers(toast.Layer)
-		}
+		drawToast(scr, model, baseStyles)
 	}
 
-	// Modal/picker overlays now come from the registry in fixed precedence order,
-	// each replacing (not appending) the base interactions and applying its own
-	// cursor, inline-ownership, and Kitty transport policies. defaultModalStack
-	// owns the order and per-overlay rules; composeApplication never names a
-	// concrete overlay field or builder.
-	composed := stack.compose(ctx, modalBase{
+	// Modal/picker overlays come from the registry in fixed precedence order,
+	// drawing directly onto scr, replacing the base interactions and applying
+	// their own cursor, inline, and Kitty transport policies.
+	composed := stack.compose(scr, ctx, modalBase{
 		interactions: interactions,
 		cursor:       cursor,
 		inline:       inline,
 	})
 
-	compositor := lipgloss.NewCompositor(root)
-	content := compositor.Render()
-
 	return frameResult{
-		Content:    content,
-		Hits:       compileHits(composed.interactions),
-		Cursor:     composed.cursor,
-		Overlay:    composed.overlay,
-		Inline:     composed.inline,
-		Compositor: compositor,
+		Content: uv.TrimSpace(scr.Render()),
+		Hits:    compileHits(composed.interactions),
+		Cursor:  composed.cursor,
+		Overlay: composed.overlay,
+		Inline:  composed.inline,
 	}
 }
 

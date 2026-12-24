@@ -7,13 +7,14 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	teatest "github.com/charmbracelet/x/exp/teatest/v2"
 )
 
 func TestBubbleTeaTeatestRendersAuthorizationShell(t *testing.T) {
 	tm := teatest.NewTestModel(t, NewModel(), teatest.WithInitialTermSize(100, 24))
 	teatest.WaitFor(t, tm.Output(), func(output []byte) bool {
-		plain := ansiSequence.ReplaceAllString(string(output), "")
+		plain := ansi.Strip(string(output))
 		return strings.Contains(plain, "Authorization") &&
 			strings.Contains(plain, "Telegram API ID") &&
 			strings.Contains(plain, "Enter the numeric api_id")
@@ -29,12 +30,12 @@ func TestBubbleTeaTeatestRendersAuthorizationShell(t *testing.T) {
 	// the accumulated input as one contiguous string.
 	tm.Send(tea.WindowSizeMsg{Width: 100, Height: 23})
 	teatest.WaitFor(t, tm.Output(), func(output []byte) bool {
-		return strings.Contains(ansiSequence.ReplaceAllString(string(output), ""), "12345")
+		return strings.Contains(ansi.Strip(string(output)), "12345")
 	}, teatest.WithDuration(3*time.Second), teatest.WithCheckInterval(10*time.Millisecond))
 
 	tm.Send(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
 	teatest.WaitFor(t, tm.Output(), func(output []byte) bool {
-		return strings.Contains(ansiSequence.ReplaceAllString(string(output), ""), "Input accepted; waiting for authorization")
+		return strings.Contains(ansi.Strip(string(output)), "Input accepted; waiting for authorization")
 	}, teatest.WithDuration(3*time.Second), teatest.WithCheckInterval(10*time.Millisecond))
 
 	tm.Send(tea.KeyPressMsg(tea.Key{Code: 'c', Mod: tea.ModCtrl}))

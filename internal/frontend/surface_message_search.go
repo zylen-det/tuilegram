@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -27,17 +27,17 @@ func messageSearchInputRect(bounds image.Rectangle) image.Rectangle {
 	return image.Rect(frame.Min.X+2, frame.Min.Y+3, frame.Max.X-2, frame.Min.Y+4)
 }
 
-func buildMessageSearchLayer(model ViewModel, location *time.Location, styles renderStyles, searchInputView string) surfaceResult {
+func drawMessageSearch(scr uv.Screen, model ViewModel, location *time.Location, styles renderStyles, searchInputView string) surfaceResult {
 	if model.MessageSearch == nil {
 		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}
 	}
 	if !model.MessageSearch.Submitted || model.Focus == FocusSearchInput {
-		return buildMessageSearchInputLayer(image.Rect(0, 0, model.Width, model.Height), model.MessageSearch, styles, searchInputView)
+		return drawMessageSearchInput(scr, image.Rect(0, 0, model.Width, model.Height), model.MessageSearch, styles, searchInputView)
 	}
 	rows := displayedMessageSearchRows(model, location)
 	bounds := image.Rect(0, 0, model.Width, model.Height)
 	width := messageSearchFrame(bounds).Dx()
-	return buildListModalWidth(bounds, "Search messages", rows, styles, width)
+	return drawListModalWidth(scr, bounds, "Search messages", rows, styles, width)
 }
 
 // displayedMessageSearchRows is the single row source for a submitted message
@@ -53,27 +53,31 @@ func displayedMessageSearchRows(model ViewModel, location *time.Location) []moda
 	return windowMessageSearchRows(rows, model.MessageSearch.Selected, max(1, model.Height-5))
 }
 
-func buildMessageSearchInputLayer(bounds image.Rectangle, search *MessageSearchState, styles renderStyles, inputView string) surfaceResult {
+func drawMessageSearchInput(scr uv.Screen, bounds image.Rectangle, search *MessageSearchState, styles renderStyles, inputView string) surfaceResult {
 	frame := messageSearchFrame(bounds)
 	if frame.Empty() {
 		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}
 	}
-	content := styles.Panel.Border(lipgloss.RoundedBorder()).BorderForeground(styles.FocusedBorder.GetForeground()).
-		BorderBackground(styles.FocusedBorder.GetBackground()).Width(frame.Dx()).Height(frame.Dy()).Render("")
-	root := lipgloss.NewLayer(content).X(frame.Min.X).Y(frame.Min.Y).Z(zModalFrame)
+	drawModalFrame(scr, frame, styles)
 	var interactions []layerInteraction
 	title := ansi.Truncate("Search messages", max(0, frame.Dx()-4), "")
 	if title != "" {
-		root.AddLayers(lipgloss.NewLayer(styles.Title.Render(title)).X(2).Y(0).Z(zModalContent))
+		drawText(scr, frame.Min.X+2, frame.Min.Y, frame.Dx()-4, title, styles.UV.Title)
 	}
 	closeAbs := image.Rect(frame.Max.X-2, frame.Min.Y, frame.Max.X-1, frame.Min.Y+1).Intersect(frame)
 	if !closeAbs.Empty() {
-		interactions = append(interactions, addInteractive(root, frame.Min, closeAbs.Sub(frame.Min), "search:close", zModalControl,
-			renderLine(styles.Accent, "×", 1), ActionReceived{Action: Close}, ActionReceived{}, ActionReceived{}))
+		drawText(scr, closeAbs.Min.X, closeAbs.Min.Y, closeAbs.Dx(), "×", styles.UV.Accent)
+		interactions = append(interactions, layerInteraction{
+			ID:      "search:close",
+			Rect:    closeAbs,
+			Z:       zModalControl,
+			Click:   ActionReceived{Action: Close},
+			Primary: ActionReceived{Action: Close},
+		})
 	}
 	label := ansi.Truncate("Query", max(0, frame.Dx()-4), "")
 	if label != "" {
-		root.AddLayers(lipgloss.NewLayer(styles.Muted.Render(label)).X(2).Y(2).Z(zModalContent))
+		drawText(scr, frame.Min.X+2, frame.Min.Y+2, frame.Dx()-4, label, styles.UV.Muted)
 	}
 	inputAbs := messageSearchInputRect(bounds)
 	if !inputAbs.Empty() {
@@ -82,22 +86,38 @@ func buildMessageSearchInputLayer(bounds image.Rectangle, search *MessageSearchS
 			view = string(search.Input)
 		}
 		view = clipPhotoPathInputView(view, inputAbs.Dx())
-		interactions = append(interactions, addInteractive(root, frame.Min, inputAbs.Sub(frame.Min), "search:input", zModalControl,
-			renderLine(styles.Panel, view, inputAbs.Dx()), ActionReceived{}, ActionReceived{}, ActionReceived{}))
+		if view != "" {
+			if strings.ContainsRune(view, '\x1b') {
+				uv.NewStyledString(view).Draw(scr, inputAbs)
+			} else {
+				drawText(scr, inputAbs.Min.X, inputAbs.Min.Y, inputAbs.Dx(), view, styles.UV.Panel)
+			}
+		}
+		interactions = append(interactions, layerInteraction{
+			ID:   "search:input",
+			Rect: inputAbs,
+			Z:    zModalControl,
+		})
 	}
 	buttonAbs := image.Rect(frame.Max.X-10, frame.Max.Y-3, frame.Max.X-2, frame.Max.Y-2).Intersect(frame)
 	enabled := strings.TrimSpace(string(search.Input)) != ""
-	buttonStyle := styles.Muted
+	buttonStyle := styles.UV.Muted
 	buttonAction := ActionReceived{}
 	if enabled {
-		buttonStyle = styles.Accent
+		buttonStyle = styles.UV.Accent
 		buttonAction = ActionReceived{Action: SubmitMessageSearch}
 	}
 	if !buttonAbs.Empty() {
-		interactions = append(interactions, addInteractive(root, frame.Min, buttonAbs.Sub(frame.Min), "search:submit", zModalControl,
-			renderLine(buttonStyle, "[Search]", buttonAbs.Dx()), buttonAction, ActionReceived{}, ActionReceived{}))
+		drawText(scr, buttonAbs.Min.X, buttonAbs.Min.Y, buttonAbs.Dx(), "[Search]", buttonStyle)
+		interactions = append(interactions, layerInteraction{
+			ID:      "search:submit",
+			Rect:    buttonAbs,
+			Z:       zModalControl,
+			Click:   buttonAction,
+			Primary: buttonAction,
+		})
 	}
-	return surfaceResult{Layer: root, Rect: frame, Interactions: interactions, Cursor: renderCursor{X: -1, Y: -1}, IsModal: true}
+	return surfaceResult{Rect: frame, Interactions: interactions, Cursor: renderCursor{X: -1, Y: -1}, IsModal: true}
 }
 
 func messageSearchRows(model ViewModel, location *time.Location) []modalRowSpec {

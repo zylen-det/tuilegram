@@ -161,7 +161,7 @@ func Select(state State, location *time.Location) ViewModel {
 			Focused:     index == focusedChat,
 			Selected:    index == state.SelectedChat,
 			AvatarKey:   key,
-			Avatar:      cloneAvatar(avatar.Cells),
+			Avatar:      avatar.Cells,
 			AvatarError: cloneAppError(avatar.Error),
 		}
 		if index == detailsIndex {
@@ -186,9 +186,9 @@ func Select(state State, location *time.Location) ViewModel {
 		key := group.SenderAvatar.UniqueID + ":message-group"
 		avatar := state.Avatars[key]
 		model.Groups[index] = RenderedMessageGroup{
-			MessageGroup: cloneMessageGroup(group),
+			MessageGroup: group,
 			AvatarKey:    key,
-			Avatar:       cloneAvatar(avatar.Cells),
+			Avatar:       avatar.Cells,
 			AvatarError:  cloneAppError(avatar.Error),
 		}
 		accentID, known := state.SenderAccents[group.Sender]
@@ -381,7 +381,7 @@ func selectMemberDetailAvatar(state State) pixel.Avatar {
 	}
 	// Failed renders carry deterministic placeholder cells, matching the
 	// Info pane fallback.
-	return cloneAvatar(entry.Cells)
+	return entry.Cells
 }
 
 func cloneMembers(members *MembersState) *MembersState {
@@ -488,23 +488,4 @@ func cloneAppError(appError *domain.AppError) *domain.AppError {
 	clone := *appError
 	clone.Cause = nil
 	return &clone
-}
-
-func cloneAvatar(avatar pixel.Avatar) pixel.Avatar {
-	avatar.Cells = append([]pixel.Cell(nil), avatar.Cells...)
-	return avatar
-}
-
-func cloneMessageGroup(group MessageGroup) MessageGroup {
-	group.Messages = append([]domain.Message(nil), group.Messages...)
-	contexts := group.ReplyContexts
-	group.ReplyContexts = make(map[domain.MessageID]ReplyContext, len(contexts))
-	for messageID, context := range contexts {
-		group.ReplyContexts[messageID] = context
-	}
-	for index := range group.Messages {
-		group.Messages[index].Failure = cloneAppError(group.Messages[index].Failure)
-		group.Messages[index].Entities = append([]domain.TextEntity(nil), group.Messages[index].Entities...)
-	}
-	return group
 }

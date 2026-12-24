@@ -109,8 +109,11 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseClickMsg, tea.MouseReleaseMsg, tea.MouseMotionMsg:
 	default:
 		m.pendingListClick = nil
+		m.invalidateHitRegions()
 	}
 	switch msg := msg.(type) {
+	case tea.MouseReleaseMsg, tea.MouseMotionMsg:
+		return m, nil
 	case ProcessQuitMsg:
 		return m, m.deliver(m.applyMessage(ActionReceived{Action: Quit}))
 	case tea.FocusMsg:
@@ -456,6 +459,7 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if context == nil || !focusMouseListRow(m.state, hit) {
 				return m, nil
 			}
+			m.invalidateHitRegions()
 			if previous == nil || previous.context != context || previous.action != hit.Click || previous.id != hit.ID || time.Since(previous.at) > doubleClickInterval {
 				m.pendingListClick = &pendingListClick{context: context, action: hit.Click, id: hit.ID, at: time.Now()}
 				return m, tea.Batch(m.deliver(paginateMouseListFocus(m.state)), m.syncComposerTextHost(), m.syncChatSearchInputHost())
@@ -464,11 +468,13 @@ func (m AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.pendingListClick = nil
 		}
+		m.invalidateHitRegions()
 		commands := m.applyMessage(hit.Click)
 		return m, tea.Batch(m.deliver(commands), m.syncComposerTextHost(), m.syncAuthorizationInputHost(), m.syncPhotoPathInputHost(), m.syncMessageSearchInputHost(), m.syncChatSearchInputHost(), m.syncChatSettingsInputHosts())
 	case tea.MouseWheelMsg:
 		m.pendingListClick = nil
 		if received, ok := mapMouseWheel(msg, m.hitRegions()); ok {
+			m.invalidateHitRegions()
 			commands := m.applyMessage(received)
 			return m, tea.Batch(m.deliver(commands), m.syncComposerTextHost(), m.syncAuthorizationInputHost(), m.syncPhotoPathInputHost(), m.syncMessageSearchInputHost(), m.syncChatSearchInputHost(), m.syncChatSettingsInputHosts())
 		}

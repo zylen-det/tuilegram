@@ -4,12 +4,12 @@ import (
 	"fmt"
 	"image"
 
-	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/zylen-det/tuilegram/internal/media/thumbnail"
 )
 
-func buildStickerPickerLayer(model ViewModel, styles renderStyles) surfaceResult {
+func drawStickerPicker(scr uv.Screen, model ViewModel, styles renderStyles) surfaceResult {
 	picker := model.StickerPicker
 	if picker == nil || model.Width <= 0 || model.Height <= 0 {
 		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}
@@ -20,12 +20,7 @@ func buildStickerPickerLayer(model ViewModel, styles renderStyles) surfaceResult
 	if frame.Empty() {
 		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}
 	}
-	rootContent := styles.Panel.
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(styles.FocusedBorder.GetForeground()).
-		BorderBackground(styles.FocusedBorder.GetBackground()).
-		Width(frame.Dx()).Height(frame.Dy()).Render("")
-	root := lipgloss.NewLayer(rootContent).X(frame.Min.X).Y(frame.Min.Y).Z(zModalFrame)
+	drawModalFrame(scr, frame, styles)
 
 	request := func(action Action) ActionReceived {
 		return ActionReceived{Action: action, RequestID: picker.RequestID}
@@ -35,25 +30,31 @@ func buildStickerPickerLayer(model ViewModel, styles renderStyles) surfaceResult
 		WheelUp: request(StickerMoveUp), WheelDown: request(StickerMoveDown),
 	}}
 	if title := ansi.Truncate("Stickers", max(0, frame.Dx()-6), ""); title != "" {
-		root.AddLayers(lipgloss.NewLayer(styles.Title.Render(title)).X(2).Y(0).Z(zModalContent))
+		drawText(scr, frame.Min.X+2, frame.Min.Y, frame.Dx()-6, title, styles.UV.Title)
 	}
-	closeLocal := image.Rect(frame.Dx()-3, 0, frame.Dx()-2, 1).Intersect(image.Rect(0, 0, frame.Dx(), frame.Dy()))
-	if !closeLocal.Empty() {
-		interactions = append(interactions, addInteractive(root, frame.Min, closeLocal, "sticker-picker:close", zModalControl,
-			renderLine(styles.Accent, "×", closeLocal.Dx()), request(Close), ActionReceived{}, ActionReceived{}))
+	closeAbs := image.Rect(frame.Max.X-3, frame.Min.Y, frame.Max.X-2, frame.Min.Y+1).Intersect(frame)
+	if !closeAbs.Empty() {
+		drawText(scr, closeAbs.Min.X, closeAbs.Min.Y, closeAbs.Dx(), "×", styles.UV.Accent)
+		interactions = append(interactions, layerInteraction{
+			ID:      "sticker-picker:close",
+			Rect:    closeAbs,
+			Z:       zModalControl,
+			Click:   request(Close),
+			Primary: request(Close),
+		})
 	}
 
 	if picker.Loading {
-		addStickerPickerStatus(root, frame, styles, "Loading stickers…")
-		return surfaceResult{Layer: root, Rect: frame, Interactions: interactions, Cursor: renderCursor{X: -1, Y: -1}, IsModal: true}
+		drawStickerPickerStatus(scr, frame, styles, "Loading stickers…")
+		return surfaceResult{Rect: frame, Interactions: interactions, Cursor: renderCursor{X: -1, Y: -1}, IsModal: true}
 	}
 	if picker.Error != nil {
-		addStickerPickerStatus(root, frame, styles, "Could not load stickers")
-		return surfaceResult{Layer: root, Rect: frame, Interactions: interactions, Cursor: renderCursor{X: -1, Y: -1}, IsModal: true}
+		drawStickerPickerStatus(scr, frame, styles, "Could not load stickers")
+		return surfaceResult{Rect: frame, Interactions: interactions, Cursor: renderCursor{X: -1, Y: -1}, IsModal: true}
 	}
 	if len(picker.Catalog) == 0 {
-		addStickerPickerStatus(root, frame, styles, "No recent or favorite stickers")
-		return surfaceResult{Layer: root, Rect: frame, Interactions: interactions, Cursor: renderCursor{X: -1, Y: -1}, IsModal: true}
+		drawStickerPickerStatus(scr, frame, styles, "No recent or favorite stickers")
+		return surfaceResult{Rect: frame, Interactions: interactions, Cursor: renderCursor{X: -1, Y: -1}, IsModal: true}
 	}
 
 	blocks := make(map[int32]thumbnail.Block, len(model.StickerThumbnails))
@@ -72,27 +73,34 @@ func buildStickerPickerLayer(model ViewModel, styles renderStyles) surfaceResult
 		if local.Empty() {
 			continue
 		}
+		abs := local.Add(frame.Min)
 		sticker := picker.Catalog[index]
-		style := styles.Panel
+		style := styles.UV.Panel
 		if index == picker.Selected {
-			style = styles.Selected
+			style = styles.UV.Selected
 		}
-		tileText := style.Width(local.Dx()).Height(local.Dy()).Render("")
+		drawFilledRect(scr, abs, style)
 		id := fmt.Sprintf("sticker:%d", sticker.File.ID)
 		click := ActionReceived{Action: StickerActivate, RequestID: picker.RequestID, StickerFileID: sticker.File.ID}
-		interaction := addInteractive(root, frame.Min, local, id, zModalRow, tileText,
-			click, request(StickerMoveUp), request(StickerMoveDown))
-		interaction.ListRow = true
-		interactions = append(interactions, interaction)
+		interactions = append(interactions, layerInteraction{
+			ID:        id,
+			Rect:      abs,
+			Z:         zModalRow,
+			Click:     click,
+			ListRow:   true,
+			WheelUp:   request(StickerMoveUp),
+			WheelDown: request(StickerMoveDown),
+			Primary:   click,
+		})
 
 		block := blocks[sticker.File.ID]
 		if block.Width > 0 && block.Height > 0 {
-			x := local.Min.X + max(0, (local.Dx()-block.Width)/2)
-			y := local.Min.Y + max(0, (local.Dy()-block.Height)/2)
+			x := frame.Min.X + local.Min.X + max(0, (local.Dx()-block.Width)/2)
+			y := frame.Min.Y + local.Min.Y + max(0, (local.Dy()-block.Height)/2)
 			if block.Kitty {
-				inline = append(inline, inlinePlacement{ImageID: block.ImageID, X: frame.Min.X + x, Y: frame.Min.Y + y, Width: block.Width, Height: block.Height, Text: block.Text})
+				inline = append(inline, inlinePlacement{ImageID: block.ImageID, X: x, Y: y, Width: block.Width, Height: block.Height, Text: block.Text})
 			} else {
-				root.AddLayers(lipgloss.NewLayer(block.Text).X(x).Y(y).Z(zModalContent))
+				uv.NewStyledString(block.Text).Draw(scr, image.Rect(x, y, x+block.Width, y+block.Height))
 			}
 			continue
 		}
@@ -101,14 +109,17 @@ func buildStickerPickerLayer(model ViewModel, styles renderStyles) surfaceResult
 			fallback = "[Sticker]"
 		}
 		fallback = ansi.Truncate(fallback, local.Dx(), "")
-		root.AddLayers(lipgloss.NewLayer(style.Render(fallback)).
-			X(local.Min.X + max(0, (local.Dx()-displayWidth(fallback))/2)).Y(local.Min.Y + local.Dy()/2).Z(zModalContent))
+		drawText(scr, frame.Min.X+local.Min.X+max(0, (local.Dx()-displayWidth(fallback))/2), frame.Min.Y+local.Min.Y+local.Dy()/2, local.Dx(), fallback, style)
 	}
-	return surfaceResult{Layer: root, Rect: frame, Interactions: interactions, Cursor: renderCursor{X: -1, Y: -1}, Inline: inline, IsModal: true}
+	return surfaceResult{Rect: frame, Interactions: interactions, Cursor: renderCursor{X: -1, Y: -1}, Inline: inline, IsModal: true}
 }
 
-func addStickerPickerStatus(root *lipgloss.Layer, frame image.Rectangle, styles renderStyles, text string) {
+func drawStickerPickerStatus(scr uv.Screen, frame image.Rectangle, styles renderStyles, text string) {
 	text = ansi.Truncate(text, max(0, frame.Dx()-4), "")
-	root.AddLayers(lipgloss.NewLayer(styles.Muted.Render(text)).
-		X(max(1, (frame.Dx()-displayWidth(text))/2)).Y(max(2, frame.Dy()/2)).Z(zModalContent))
+	if text == "" {
+		return
+	}
+	x := frame.Min.X + max(1, (frame.Dx()-displayWidth(text))/2)
+	y := frame.Min.Y + max(2, frame.Dy()/2)
+	drawText(scr, x, y, frame.Dx()-4, text, styles.UV.Muted)
 }

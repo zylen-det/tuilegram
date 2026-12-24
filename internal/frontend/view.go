@@ -71,7 +71,6 @@ func (m AppModel) View() tea.View {
 		ChatSettingsTitle:       titleView,
 		ChatSettingsDescription: descriptionView,
 	})
-	m.setHitRegions(frame.Hits)
 	title := m.publishOverlayDesired(frame.Overlay, frame.Inline)
 	view := tea.NewView(frame.Content)
 	view.AltScreen = true

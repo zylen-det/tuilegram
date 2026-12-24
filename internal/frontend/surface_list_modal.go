@@ -3,8 +3,9 @@ package frontend
 import (
 	"fmt"
 	"image"
+	"strings"
 
-	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/zylen-det/tuilegram/internal/domain"
 	"github.com/zylen-det/tuilegram/internal/frontend/components"
@@ -38,13 +39,13 @@ func rowSelectable(row modalRowSpec) bool {
 // interaction; informational rows are purely visual. Selection is painted
 // manually from the authoritative modalRowSpec.Selected flag; list modals
 // have no injected editor view.
-func buildListModal(bounds image.Rectangle, title string, rows []modalRowSpec, styles renderStyles) surfaceResult {
-	return buildListModalWidth(bounds, title, rows, styles, 0)
+func drawListModal(scr uv.Screen, bounds image.Rectangle, title string, rows []modalRowSpec, styles renderStyles) surfaceResult {
+	return drawListModalWidth(scr, bounds, title, rows, styles, 0)
 }
 
-// buildListModalWidth renders the shared list modal with an optional preferred
-// frame width. A nonpositive width preserves the compact shared default.
-func buildListModalWidth(bounds image.Rectangle, title string, rows []modalRowSpec, styles renderStyles, width int) surfaceResult {
+// drawListModalWidth draws the shared list modal onto scr with an optional
+// preferred frame width. A nonpositive width preserves the compact shared default.
+func drawListModalWidth(scr uv.Screen, bounds image.Rectangle, title string, rows []modalRowSpec, styles renderStyles, width int) surfaceResult {
 	if bounds.Empty() {
 		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}
 	}
@@ -64,42 +65,32 @@ func buildListModalWidth(bounds image.Rectangle, title string, rows []modalRowSp
 	}
 	frame := layout.Frame
 
-	// Frame root: absolute at Frame.Min, no ID.
-	var rootContent string
-	if frame.Dx() >= 3 && frame.Dy() >= 3 {
-		rootContent = styles.Panel.
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(styles.FocusedBorder.GetForeground()).
-			BorderBackground(styles.FocusedBorder.GetBackground()).
-			Width(frame.Dx()).
-			Height(frame.Dy()).
-			Render("")
-	} else {
-		rootContent = renderEmptyBox(styles.Panel, frame.Dx(), frame.Dy())
-	}
-	root := lipgloss.NewLayer(rootContent).X(frame.Min.X).Y(frame.Min.Y).Z(zModalFrame)
+	drawModalFrame(scr, frame, styles)
 
 	var interactions []layerInteraction
 
-	// Title: intrinsic child local (2,0), clipped strictly before the close
+	// Title: at (frame.Min.X+2, frame.Min.Y), clipped strictly before the close
 	// cell so it never overwrites the top-right border/close corner.
 	titleWidth := (layout.Close.X - frame.Min.X) - 2
 	if titleWidth > 0 && title != "" {
 		clipped := ansi.Truncate(title, titleWidth, "")
 		if clipped != "" {
-			root.AddLayers(lipgloss.NewLayer(styles.Title.Render(clipped)).X(2).Y(0).Z(zModalContent))
+			drawText(scr, frame.Min.X+2, frame.Min.Y, titleWidth, clipped, styles.UV.Title)
 		}
 	}
 
 	// Close control: exact 1-cell at Close intersect Frame, click Close.
-	closeLocal := image.Rect(layout.Close.X, layout.Close.Y, layout.Close.X+1, layout.Close.Y+1).
-		Intersect(frame).Sub(frame.Min)
-	if !closeLocal.Empty() {
-		closeContent := renderLine(styles.Accent, "×", 1)
-		interactions = append(interactions, addInteractive(
-			root, frame.Min, closeLocal, "modal:close", zModalControl, closeContent,
-			ActionReceived{Action: Close}, ActionReceived{}, ActionReceived{},
-		))
+	closeAbs := image.Rect(layout.Close.X, layout.Close.Y, layout.Close.X+1, layout.Close.Y+1).
+		Intersect(frame)
+	if !closeAbs.Empty() {
+		drawText(scr, closeAbs.Min.X, closeAbs.Min.Y, closeAbs.Dx(), "×", styles.UV.Accent)
+		interactions = append(interactions, layerInteraction{
+			ID:      "modal:close",
+			Rect:    closeAbs,
+			Z:       zModalControl,
+			Click:   ActionReceived{Action: Close},
+			Primary: ActionReceived{Action: Close},
+		})
 	}
 
 	// Visible rows, mapped to their spec by row.Index.
@@ -112,29 +103,23 @@ func buildListModalWidth(bounds image.Rectangle, title string, rows []modalRowSp
 			spec = rows[row.Index]
 		}
 
-		rowStyle := styles.Panel
+		rowStyle := styles.UV.Panel
 		if spec.Selected {
-			rowStyle = styles.Selected
+			rowStyle = styles.UV.Selected
 		}
-		rowLocal := row.Rect.Sub(frame.Min)
-		if rowLocal.Dx() <= 0 || rowLocal.Dy() <= 0 {
-			continue
-		}
+		drawFilledRect(scr, row.Rect, rowStyle)
 
 		if rowSelectable(spec) {
-			rowContent := renderEmptyBox(rowStyle, rowLocal.Dx(), rowLocal.Dy())
-			interaction := addInteractive(root, frame.Min, rowLocal, spec.ID, zModalRow, rowContent,
-				spec.Action, ActionReceived{}, ActionReceived{})
-			interaction.ListRow = true
-			interactions = append(interactions, interaction)
-			rowLayer := root.GetLayer(spec.ID)
-			addModalRowLabel(rowLayer, row, spec, rowStyle)
-		} else {
-			rowContent := renderEmptyBox(rowStyle, rowLocal.Dx(), rowLocal.Dy())
-			rowLayer := lipgloss.NewLayer(rowContent).X(rowLocal.Min.X).Y(rowLocal.Min.Y).Z(zModalRow)
-			addModalRowLabel(rowLayer, row, spec, rowStyle)
-			root.AddLayers(rowLayer)
+			interactions = append(interactions, layerInteraction{
+				ID:      spec.ID,
+				Rect:    row.Rect,
+				Z:       zModalRow,
+				Click:   spec.Action,
+				ListRow: true,
+				Primary: spec.Action,
+			})
 		}
+		drawModalRowLabel(scr, row, spec, rowStyle)
 	}
 
 	// The shortcut column is shared chrome on top of the manual row paint.
@@ -142,16 +127,14 @@ func buildListModalWidth(bounds image.Rectangle, title string, rows []modalRowSp
 		if row.Index < 0 || row.Index >= len(rows) || rows[row.Index].Key == "" || row.Rect.Dx() < 3 {
 			continue
 		}
-		keyStyle := styles.Muted
+		keyStyle := styles.UV.Muted
 		if rows[row.Index].Selected {
-			keyStyle = keyStyle.Background(styles.Selected.GetBackground())
+			keyStyle.Bg = styles.UV.Selected.Bg
 		}
-		local := row.Rect.Sub(frame.Min)
-		root.AddLayers(lipgloss.NewLayer(keyStyle.Render(rows[row.Index].Key)).X(local.Max.X - 1).Y(local.Min.Y).Z(zModalContent + 1))
+		drawLine(scr, row.Rect.Max.X-1, row.Rect.Min.Y, 1, rows[row.Index].Key, keyStyle)
 	}
 
 	return surfaceResult{
-		Layer:        root,
 		Rect:         frame,
 		Interactions: interactions,
 		Cursor:       renderCursor{X: -1, Y: -1},
@@ -163,11 +146,12 @@ func buildListModalWidth(bounds image.Rectangle, title string, rows []modalRowSp
 // reference action fits on one line in normal-sized terminals.
 const messageActionModalWidth = 48
 
-// buildActionModalLayer adapts the message action menu into the shared list
-// modal. Selection follows the generated capability-gated row order rather
-// than capability ordinals. View image, Reply, reference navigation, and Copy survive loading/error
-// states; every other actionable row is gated on a settled menu.
-func buildActionModalLayer(model ViewModel, styles renderStyles) surfaceResult {
+// drawActionModal adapts the message action menu into the shared list modal.
+// Selection follows the generated capability-gated row order rather than
+// capability ordinals. View image, Reply, reference navigation, and Copy
+// survive loading/error states; every other actionable row is gated on a
+// settled menu.
+func drawActionModal(scr uv.Screen, model ViewModel, styles renderStyles) surfaceResult {
 	if model.MessageMenu == nil {
 		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}
 	}
@@ -184,9 +168,9 @@ func buildActionModalLayer(model ViewModel, styles renderStyles) surfaceResult {
 			start := max(0, menu.LinkSelected-visible+1)
 			rows = rows[start:min(len(rows), start+visible)]
 		}
-		return buildListModalWidth(image.Rect(0, 0, model.Width, model.Height), title, rows, styles, messageActionModalWidth)
+		return drawListModalWidth(scr, image.Rect(0, 0, model.Width, model.Height), title, rows, styles, messageActionModalWidth)
 	}
-	return buildListModalWidth(image.Rect(0, 0, model.Width, model.Height), "Message actions", messageActionRows(menu), styles, messageActionModalWidth)
+	return drawListModalWidth(scr, image.Rect(0, 0, model.Width, model.Height), "Message actions", messageActionRows(menu), styles, messageActionModalWidth)
 }
 
 func messageLinkRows(menu *MessageActionMenu) []modalRowSpec {
@@ -341,13 +325,12 @@ func messageActionRows(menu *MessageActionMenu) []modalRowSpec {
 	return rows
 }
 
-// buildReactionPickerLayer adapts the reaction picker into the shared list
-// modal.
-func buildReactionPickerLayer(model ViewModel, styles renderStyles) surfaceResult {
+// drawReactionPicker adapts the reaction picker into the shared list modal.
+func drawReactionPicker(scr uv.Screen, model ViewModel, styles renderStyles) surfaceResult {
 	if model.ReactionPicker == nil {
 		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}
 	}
-	return buildListModal(image.Rect(0, 0, model.Width, model.Height), "React", reactionRows(model.ReactionPicker), styles)
+	return drawListModal(scr, image.Rect(0, 0, model.Width, model.Height), "React", reactionRows(model.ReactionPicker), styles)
 }
 
 // reactionRows is the single displayed row source for the reaction picker: one
@@ -375,13 +358,12 @@ func reactionRows(picker *ReactionPicker) []modalRowSpec {
 	return rows
 }
 
-// buildForwardPickerLayer adapts the forward picker into the shared list
-// modal.
-func buildForwardPickerLayer(model ViewModel, styles renderStyles) surfaceResult {
+// drawForwardPicker adapts the forward picker into the shared list modal.
+func drawForwardPicker(scr uv.Screen, model ViewModel, styles renderStyles) surfaceResult {
 	if model.ForwardPicker == nil {
 		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}
 	}
-	return buildListModal(image.Rect(0, 0, model.Width, model.Height), "Forward to", forwardRows(model.ForwardPicker, model.Chats), styles)
+	return drawListModal(scr, image.Rect(0, 0, model.Width, model.Height), "Forward to", forwardRows(model.ForwardPicker, model.Chats), styles)
 }
 
 // forwardRows is the single displayed row source for the forward picker: one
@@ -403,12 +385,9 @@ func forwardRows(picker *ForwardPicker, chats []ChatRow) []modalRowSpec {
 	return rows
 }
 
-// addModalRowLabel attaches an intrinsic label child at row local (1,0) when
+// drawModalRowLabel paints an intrinsic label at row.Rect.Min + (1,0) when
 // there is room, clipped to the row width minus the leading cell.
-func addModalRowLabel(rowLayer *lipgloss.Layer, row components.Row, spec modalRowSpec, rowStyle lipgloss.Style) {
-	if rowLayer == nil {
-		return
-	}
+func drawModalRowLabel(scr uv.Screen, row components.Row, spec modalRowSpec, rowStyle uv.Style) {
 	labelWidth := row.Rect.Dx() - 1
 	if spec.Key != "" {
 		labelWidth -= 2 // gap plus right-aligned key
@@ -420,5 +399,10 @@ func addModalRowLabel(rowLayer *lipgloss.Layer, row components.Row, spec modalRo
 	if clipped == "" {
 		return
 	}
-	rowLayer.AddLayers(lipgloss.NewLayer(rowStyle.Render(clipped)).X(1).Y(0).Z(zModalContent))
+	if strings.ContainsRune(clipped, '\x1b') {
+		labelRect := image.Rect(row.Rect.Min.X+1, row.Rect.Min.Y, row.Rect.Min.X+1+labelWidth, row.Rect.Min.Y+1)
+		uv.NewStyledString(clipped).Draw(scr, labelRect)
+		return
+	}
+	drawText(scr, row.Rect.Min.X+1, row.Rect.Min.Y, labelWidth, clipped, rowStyle)
 }

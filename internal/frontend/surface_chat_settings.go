@@ -2,8 +2,9 @@ package frontend
 
 import (
 	"image"
+	"strings"
 
-	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -11,7 +12,7 @@ func chatSettingsFrame(bounds image.Rectangle) image.Rectangle {
 	return centeredSurfaceRectangle(bounds, min(72, bounds.Dx()), min(16, bounds.Dy())).Intersect(bounds)
 }
 
-func buildChatSettingsLayer(model ViewModel, styles renderStyles, inputView string) surfaceResult {
+func drawChatSettings(scr uv.Screen, model ViewModel, styles renderStyles, inputView string) surfaceResult {
 	settings := model.ChatSettings
 	if settings == nil {
 		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}
@@ -21,19 +22,27 @@ func buildChatSettingsLayer(model ViewModel, styles renderStyles, inputView stri
 	if frame.Empty() {
 		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}
 	}
-	content := styles.Panel.Border(lipgloss.RoundedBorder()).BorderForeground(styles.FocusedBorder.GetForeground()).
-		BorderBackground(styles.FocusedBorder.GetBackground()).Width(frame.Dx()).Height(frame.Dy()).Render("")
-	root := lipgloss.NewLayer(content).X(frame.Min.X).Y(frame.Min.Y).Z(zModalFrame)
-	interactions := []layerInteraction{}
+	drawModalFrame(scr, frame, styles)
+	var interactions []layerInteraction
 	title := chatSettingsTitle(settings)
 	if settings.Notice != "" {
 		title += " · " + sanitizeDisplayString(settings.Notice)
 	}
 	if title != "" {
-		root.AddLayers(lipgloss.NewLayer(styles.Title.Render(ansi.Truncate(title, max(1, frame.Dx()-5), ""))).X(2).Y(0).Z(zModalContent))
+		titleWidth := max(1, frame.Dx()-5)
+		drawText(scr, frame.Min.X+2, frame.Min.Y, titleWidth, ansi.Truncate(title, titleWidth, ""), styles.UV.Title)
 	}
-	closeLocal := image.Rect(frame.Dx()-2, 0, frame.Dx()-1, 1)
-	interactions = append(interactions, addInteractive(root, frame.Min, closeLocal, "chat-settings:close", zModalControl, renderLine(styles.Accent, "×", 1), ActionReceived{Action: Close}, ActionReceived{}, ActionReceived{}))
+	closeAbs := image.Rect(frame.Max.X-2, frame.Min.Y, frame.Max.X-1, frame.Min.Y+1).Intersect(frame)
+	if !closeAbs.Empty() {
+		drawText(scr, closeAbs.Min.X, closeAbs.Min.Y, closeAbs.Dx(), "×", styles.UV.Accent)
+		interactions = append(interactions, layerInteraction{
+			ID:      "chat-settings:close",
+			Rect:    closeAbs,
+			Z:       zModalControl,
+			Click:   ActionReceived{Action: Close},
+			Primary: ActionReceived{Action: Close},
+		})
+	}
 
 	rows := ChatSettingsMenuItems(settings)
 	if settings.Mode == ChatSettingsTitleEditor || settings.Mode == ChatSettingsDescriptionEditor {
@@ -41,7 +50,7 @@ func buildChatSettingsLayer(model ViewModel, styles renderStyles, inputView stri
 		if settings.Mode == ChatSettingsDescriptionEditor {
 			label = "Description"
 		}
-		addSettingsHeader(root, frame, 2, label, styles)
+		drawSettingsHeader(scr, frame, 2, label, styles)
 		inputRect := image.Rect(frame.Min.X+2, frame.Min.Y+3, frame.Max.X-2, frame.Min.Y+4)
 		view := inputView
 		if view == "" {
@@ -52,7 +61,13 @@ func buildChatSettingsLayer(model ViewModel, styles renderStyles, inputView stri
 			view = sanitizeDisplayString(string(value))
 		}
 		view = clipPhotoPathInputView(view, inputRect.Dx())
-		root.AddLayers(lipgloss.NewLayer(renderLine(styles.Panel, view, inputRect.Dx())).X(inputRect.Min.X - frame.Min.X).Y(inputRect.Min.Y - frame.Min.Y).Z(zModalContent))
+		if view != "" && !inputRect.Empty() {
+			if strings.ContainsRune(view, '\x1b') {
+				uv.NewStyledString(view).Draw(scr, inputRect)
+			} else {
+				drawText(scr, inputRect.Min.X, inputRect.Min.Y, inputRect.Dx(), view, styles.UV.Panel)
+			}
+		}
 	}
 	startY := 3
 	if settings.Mode == ChatSettingsTitleEditor || settings.Mode == ChatSettingsDescriptionEditor {
@@ -65,35 +80,42 @@ func buildChatSettingsLayer(model ViewModel, styles renderStyles, inputView stri
 		}
 		row := image.Rect(frame.Min.X+1, y, frame.Max.X-1, y+1)
 		if item.Header {
-			addSettingsHeader(root, frame, startY+index, item.Label, styles)
+			drawSettingsHeader(scr, frame, startY+index, item.Label, styles)
 			continue
 		}
 		selected := index == settings.Selected
-		style := styles.Panel
+		style := styles.UV.Panel
 		if selected {
-			style = styles.Selected
+			style = styles.UV.Selected
 		}
-		interaction := addInteractive(root, frame.Min, row.Sub(frame.Min), "chat-settings:row:"+itoa(index), zModalRow, renderEmptyBox(style, row.Dx(), 1), item.Action, ActionReceived{}, ActionReceived{})
-		interaction.ListRow = true
-		interactions = append(interactions, interaction)
-		root.AddLayers(lipgloss.NewLayer(style.Render(ansi.Truncate(item.Label, max(1, row.Dx()-2), ""))).X(row.Min.X - frame.Min.X + 1).Y(row.Min.Y - frame.Min.Y).Z(zModalContent))
+		drawFilledRect(scr, row, style)
+		interactions = append(interactions, layerInteraction{
+			ID:      "chat-settings:row:" + itoa(index),
+			Rect:    row,
+			Z:       zModalRow,
+			Click:   item.Action,
+			ListRow: true,
+			Primary: item.Action,
+		})
+		labelWidth := max(1, row.Dx()-2)
+		drawText(scr, row.Min.X+1, row.Min.Y, labelWidth, ansi.Truncate(item.Label, labelWidth, ""), style)
 	}
 	if settings.Loading {
-		addSettingsHeader(root, frame, frame.Dy()-2, "Loading chat settings...", styles)
+		drawSettingsHeader(scr, frame, frame.Dy()-2, "Loading chat settings...", styles)
 	} else if settings.Working {
-		addSettingsHeader(root, frame, frame.Dy()-2, "Saving...", styles)
+		drawSettingsHeader(scr, frame, frame.Dy()-2, "Saving...", styles)
 	} else if settings.Error != nil {
-		addSettingsHeader(root, frame, frame.Dy()-2, settings.Error.Message, styles)
+		drawSettingsHeader(scr, frame, frame.Dy()-2, settings.Error.Message, styles)
 	}
-	return surfaceResult{Layer: root, Rect: frame, Interactions: interactions, Cursor: renderCursor{X: -1, Y: -1}, IsModal: true}
+	return surfaceResult{Rect: frame, Interactions: interactions, Cursor: renderCursor{X: -1, Y: -1}, IsModal: true}
 }
 
-func addSettingsHeader(root *lipgloss.Layer, frame image.Rectangle, y int, label string, styles renderStyles) {
-	if root == nil || y < 0 || y >= frame.Dy()-1 || label == "" {
+func drawSettingsHeader(scr uv.Screen, frame image.Rectangle, y int, label string, styles renderStyles) {
+	if y < 0 || y >= frame.Dy()-1 || label == "" {
 		return
 	}
 	width := max(1, frame.Dx()-4)
-	root.AddLayers(lipgloss.NewLayer(styles.Muted.Render(ansi.Truncate(sanitizeDisplayString(label), width, ""))).X(2).Y(y).Z(zModalContent))
+	drawText(scr, frame.Min.X+2, frame.Min.Y+y, width, ansi.Truncate(sanitizeDisplayString(label), width, ""), styles.UV.Muted)
 }
 
 func chatSettingsTitle(settings *ChatSettingsState) string {

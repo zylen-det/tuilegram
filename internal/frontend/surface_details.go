@@ -3,40 +3,38 @@ package frontend
 import (
 	"image"
 
-	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/x/ansi"
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
-// buildDetailsLayer builds the details pane surface: a rounded pane root with
-// an intrinsic title, a close control, and the info target chat's avatar, title,
-// username, and optional View image action. Interactions are absolute. An
-// empty viewport intersection returns a zero surface.
-func buildDetailsLayer(model ViewModel, styles renderStyles) surfaceResult {
+// drawDetails draws the details pane directly onto scr and returns its
+// absolute viewport interactions.
+func drawDetails(scr uv.Screen, model ViewModel, styles renderStyles) []layerInteraction {
 	rect := model.Layout.Details.Intersect(image.Rect(0, 0, model.Width, model.Height))
 	if rect.Empty() {
-		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}
+		return nil
 	}
 
-	pane := buildPane(rect, "Info", model.Focus == FocusDetails, "pane:details", FocusDetails, styles)
-	if pane.Layer == nil {
-		return pane
+	interactions, ok := drawPane(scr, rect, "Info", model.Focus == FocusDetails, "pane:details", FocusDetails, styles)
+	if !ok {
+		return nil
 	}
-
-	interactions := append([]layerInteraction(nil), pane.Interactions...)
 
 	// Close control in the top-right corner when width permits.
 	if rect.Dx() >= 2 {
-		closeLocal := image.Rect(rect.Dx()-2, 0, rect.Dx()-1, 1)
-		closeContent := styles.Accent.Render("×")
-		interactions = append(interactions, addInteractive(
-			pane.Layer, rect.Min, closeLocal, "details:close", zControl, closeContent,
-			ActionReceived{Action: ToggleDetails}, ActionReceived{}, ActionReceived{},
-		))
+		closeRect := image.Rect(rect.Max.X-2, rect.Min.Y, rect.Max.X-1, rect.Min.Y+1)
+		drawText(scr, closeRect.Min.X, closeRect.Min.Y, 1, "×", styles.UV.Accent)
+		interactions = append(interactions, layerInteraction{
+			ID:      "details:close",
+			Rect:    closeRect,
+			Z:       zControl,
+			Click:   ActionReceived{Action: ToggleDetails},
+			Primary: ActionReceived{Action: ToggleDetails},
+		})
 	}
 
 	inner := rect.Inset(1)
 	if inner.Empty() {
-		return surfaceResult{Layer: pane.Layer, Rect: pane.Rect, Interactions: interactions, Cursor: pane.Cursor}
+		return interactions
 	}
 
 	detailsChat := model.DetailsChat
@@ -44,15 +42,12 @@ func buildDetailsLayer(model ViewModel, styles renderStyles) surfaceResult {
 		detailsChat = model.ActiveChat
 	}
 	if detailsChat.ID == 0 {
-		// Centered intrinsic "No conversation", clipped to inner width.
 		text := "No conversation"
 		width := min(inner.Dx(), displayWidth(text))
-		clipped := ansi.Truncate(text, width, "")
-		content := renderLine(styles.Muted, clipped, width)
 		x := inner.Min.X + centeredX(inner.Dx(), width)
 		y := inner.Min.Y + inner.Dy()/2
-		pane.Layer.AddLayers(lipgloss.NewLayer(content).X(x - rect.Min.X).Y(y - rect.Min.Y).Z(zContent))
-		return surfaceResult{Layer: pane.Layer, Rect: pane.Rect, Interactions: interactions, Cursor: pane.Cursor}
+		drawText(scr, x, y, width, text, styles.UV.Muted)
+		return interactions
 	}
 
 	row := detailsChatSurfaceRow(model)
@@ -63,38 +58,22 @@ func buildDetailsLayer(model ViewModel, styles renderStyles) surfaceResult {
 	avatarRect := image.Rect(avatarX, inner.Min.Y, avatarX+avatarWidth, inner.Min.Y+avatarHeight)
 	y := avatarRect.Max.Y + 1
 
-	// Avatar. On retry (only for an exact 12x6 avatar) the avatar root moves to
-	// zControl, gets an ID, and carries a clipped Retry text child on its
-	// bottom row; the interaction is absolute over the avatar rect.
-	avatarZ := zContent
-	if row.AvatarError != nil && avatarRect.Dx() == 12 && avatarRect.Dy() == 6 {
-		avatarZ = zControl
-	}
-	avatarLocal := image.Rect(avatarRect.Min.X-rect.Min.X, avatarRect.Min.Y-rect.Min.Y, avatarRect.Max.X-rect.Min.X, avatarRect.Max.Y-rect.Min.Y)
-	if avatarLayer := buildAvatarLayer(avatarLocal, row.Avatar, row.AvatarKey, detailsChat.Title, styles, avatarZ); avatarLayer != nil {
-		if row.AvatarError != nil && avatarRect.Dx() == 12 && avatarRect.Dy() == 6 {
-			avatarLayer.ID("details:avatar-retry")
-			retry := ansi.Truncate("Retry", avatarLocal.Dx(), "")
-			avatarLayer.AddLayers(lipgloss.NewLayer(styles.Error.Render(retry)).
-				X(0).Y(avatarLocal.Dy() - 1).Z(zControl + 2))
-			interactions = append(interactions, layerInteraction{
-				ID:    "details:avatar-retry",
-				Rect:  avatarRect,
-				Z:     zControl,
-				Click: ActionReceived{Action: Retry, AvatarKey: row.AvatarKey},
-			})
-		}
-		pane.Layer.AddLayers(avatarLayer)
+	if drawAvatar(scr, avatarRect, row.Avatar, row.AvatarKey, detailsChat.Title, styles) &&
+		row.AvatarError != nil && avatarRect.Dx() == 12 && avatarRect.Dy() == 6 {
+		drawText(scr, avatarRect.Min.X, avatarRect.Max.Y-1, avatarRect.Dx(), "Retry", styles.UV.Error)
+		interactions = append(interactions, layerInteraction{
+			ID:    "details:avatar-retry",
+			Rect:  avatarRect,
+			Z:     zControl,
+			Click: ActionReceived{Action: Retry, AvatarKey: row.AvatarKey},
+		})
 	}
 
 	// Centered title.
 	if y < inner.Max.Y {
-		titleText := detailsChat.Title
-		titleWidth := min(inner.Dx(), displayWidth(titleText))
-		titleClipped := ansi.Truncate(titleText, titleWidth, "")
-		titleContent := renderLine(styles.Emphasis, titleClipped, titleWidth)
+		titleWidth := min(inner.Dx(), displayWidth(detailsChat.Title))
 		titleX := inner.Min.X + centeredX(inner.Dx(), titleWidth)
-		pane.Layer.AddLayers(lipgloss.NewLayer(titleContent).X(titleX - rect.Min.X).Y(y - rect.Min.Y).Z(zContent))
+		drawText(scr, titleX, y, titleWidth, detailsChat.Title, styles.UV.Emphasis)
 		y++
 	}
 
@@ -102,42 +81,37 @@ func buildDetailsLayer(model ViewModel, styles renderStyles) surfaceResult {
 	if detailsChat.Username != "" && y < inner.Max.Y {
 		userText := "@" + detailsChat.Username
 		userWidth := min(inner.Dx(), displayWidth(userText))
-		userClipped := ansi.Truncate(userText, userWidth, "")
-		userContent := renderLine(styles.Muted, userClipped, userWidth)
 		userX := inner.Min.X + centeredX(inner.Dx(), userWidth)
-		pane.Layer.AddLayers(lipgloss.NewLayer(userContent).X(userX - rect.Min.X).Y(y - rect.Min.Y).Z(zContent))
+		drawText(scr, userX, y, userWidth, userText, styles.UV.Muted)
 		y++
 	}
 
-	// Keyboard (j/k + Enter) follows model.DetailsSelected; full-row mouse
-	// actions dispatch the same dynamic, permission-gated action order.
-	// Selection matches the action-modal cursor: a "> " prefix on the
-	// focused selected row, plain text everywhere else.
 	selected := model.DetailsSelected
 	focused := model.Focus == FocusDetails
-	actionText := func(index int, text string) string {
-		if focused && selected == index {
-			return "> " + text
-		}
-		return text
-	}
 	for index, item := range DetailsActionItems(detailsChat) {
 		if y >= inner.Max.Y {
 			break
 		}
-		text := actionText(index, item.Label)
+		text := item.Label
+		if focused && selected == index {
+			text = "> " + text
+		}
 		width := min(inner.Dx(), displayWidth(text))
 		x := inner.Min.X + (inner.Dx()-width)/2
-		actionLocal := image.Rect(x-rect.Min.X, y-rect.Min.Y, x-rect.Min.X+width, y-rect.Min.Y+1)
-		actionContent := renderLine(styles.Accent, text, width)
-		interaction := addInteractive(pane.Layer, rect.Min, actionLocal, detailsActionID(item.Action), zControl, actionContent,
-			ActionReceived{Action: item.Action}, ActionReceived{}, ActionReceived{})
-		interaction.ListRow = true
-		interactions = append(interactions, interaction)
+		actionRect := image.Rect(x, y, x+width, y+1)
+		drawText(scr, x, y, width, text, styles.UV.Accent)
+		interactions = append(interactions, layerInteraction{
+			ID:      detailsActionID(item.Action),
+			Rect:    actionRect,
+			Z:       zControl,
+			Click:   ActionReceived{Action: item.Action},
+			ListRow: true,
+			Primary: ActionReceived{Action: item.Action},
+		})
 		y++
 	}
 
-	return surfaceResult{Layer: pane.Layer, Rect: pane.Rect, Interactions: interactions, Cursor: pane.Cursor}
+	return interactions
 }
 
 func detailsActionID(action Action) string {

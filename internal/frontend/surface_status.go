@@ -3,51 +3,41 @@ package frontend
 import (
 	"image"
 
-	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/x/ansi"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/zylen-det/tuilegram/internal/domain"
 )
 
-// buildStatusLayer builds the status bar surface: an exact root box with an
-// intrinsic brand, title, and connection text. The rect is the status layout
-// intersected with the viewport; an empty result returns a zero surface.
-func buildStatusLayer(model ViewModel, styles renderStyles) surfaceResult {
+// drawStatus draws the status bar directly onto scr.
+func drawStatus(scr uv.Screen, model ViewModel, styles renderStyles) {
 	rect := model.Layout.Status.Intersect(image.Rect(0, 0, model.Width, model.Height))
 	if rect.Empty() {
-		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}
+		return
 	}
-
-	rootContent := styles.Base.Width(rect.Dx()).Height(rect.Dy()).Render("")
-	root := lipgloss.NewLayer(rootContent).X(rect.Min.X).Y(rect.Min.Y).Z(zStatus)
 
 	connection := connectionText(model.Connection)
 	connectionX := rect.Max.X - displayWidth(connection) - 1
 	connectionVisible := connectionX > rect.Min.X
 
 	// Brand.
-	brand := "tuilegram"
-	brandStyle := styles.Accent
 	brandRight := rect.Max.X
 	if connectionVisible {
 		brandRight = connectionX
 	}
 	brandWidth := max(0, brandRight-(rect.Min.X+1))
-	if clippedBrand := ansi.Truncate(brand, brandWidth, ""); clippedBrand != "" {
-		root.AddLayers(lipgloss.NewLayer(brandStyle.Render(clippedBrand)).X(1).Y(0).Z(zContent))
-	}
+	drawText(scr, rect.Min.X+1, rect.Min.Y, brandWidth, "tuilegram", styles.UV.Accent)
 
 	// Connection text.
 	if connectionVisible {
-		connectionStyle := styles.Muted
+		connStyle := styles.UV.Muted
 		switch model.Connection {
 		case domain.ConnectionOnline:
-			connectionStyle = connectionStyle.Foreground(rgba(accentColor))
+			connStyle.Fg = rgba(accentColor)
 		case domain.ConnectionOffline:
-			connectionStyle = connectionStyle.Foreground(rgba(offlineColor))
+			connStyle.Fg = rgba(offlineColor)
 		case domain.ConnectionReconnecting:
-			connectionStyle = connectionStyle.Foreground(rgba(warningColor))
+			connStyle.Fg = rgba(warningColor)
 		}
-		root.AddLayers(lipgloss.NewLayer(connectionStyle.Render(connection)).X(connectionX - rect.Min.X).Y(0).Z(zContent))
+		drawText(scr, connectionX, rect.Min.Y, rect.Max.X-connectionX, connection, connStyle)
 	}
 
 	// Title.
@@ -55,23 +45,14 @@ func buildStatusLayer(model ViewModel, styles renderStyles) surfaceResult {
 	if title == "" {
 		title = "Chats"
 	}
-	centeredX := rect.Min.X + centeredX(rect.Dx(), displayWidth(title))
+	cx := rect.Min.X + centeredX(rect.Dx(), displayWidth(title))
 	left := rect.Min.X + displayWidth("tuilegram") + 3
 	right := connectionX - 2
-	titleX := centeredX
+	titleX := cx
 	if titleX < left {
 		titleX = left
 	}
 	if titleX < right {
-		available := right - titleX
-		clipped := ansi.Truncate(title, available, "")
-		root.AddLayers(lipgloss.NewLayer(styles.Base.Render(clipped)).X(titleX - rect.Min.X).Y(0).Z(zContent))
-	}
-
-	return surfaceResult{
-		Layer:        root,
-		Rect:         rect,
-		Interactions: nil,
-		Cursor:       renderCursor{X: -1, Y: -1},
+		drawText(scr, titleX, rect.Min.Y, right-titleX, title, styles.UV.Base)
 	}
 }

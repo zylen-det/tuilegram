@@ -4,6 +4,7 @@ import (
 	"image"
 	"strconv"
 
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/zylen-det/tuilegram/internal/telegram"
 )
 
@@ -14,7 +15,7 @@ func administrationFrame(bounds image.Rectangle) image.Rectangle {
 	return centeredSurfaceRectangle(bounds, min(72, bounds.Dx()), min(14, bounds.Dy())).Intersect(bounds)
 }
 
-func buildAdministrationLayer(model ViewModel, styles renderStyles) surfaceResult {
+func drawAdministrationModal(scr uv.Screen, model ViewModel, styles renderStyles) surfaceResult {
 	admin := model.Administration
 	if admin == nil {
 		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}
@@ -58,7 +59,7 @@ func buildAdministrationLayer(model ViewModel, styles renderStyles) surfaceResul
 	if admin.Notice != "" {
 		title += " · " + sanitizeDisplayString(admin.Notice)
 	}
-	return buildListModalWidth(bounds, title, rows, styles, administrationFrame(bounds).Dx())
+	return drawListModalWidth(scr, bounds, title, rows, styles, administrationFrame(bounds).Dx())
 }
 
 func administrationTitle(mode AdministrationMode) string {

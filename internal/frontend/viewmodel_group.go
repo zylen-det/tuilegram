@@ -30,10 +30,20 @@ func GroupMessages(kind domain.ChatKind, messages []domain.Message, location *ti
 			break
 		}
 	}
-	cache := make(map[domain.MessageID]domain.Message)
+	var cache map[domain.MessageID]domain.Message
+	hasReply := false
 	for _, message := range messages {
-		if message.ChatID == activeChatID {
-			cache[message.ID] = message
+		if message.HasReply && message.ReplyToMessageID > 0 {
+			hasReply = true
+			break
+		}
+	}
+	if hasReply {
+		cache = make(map[domain.MessageID]domain.Message, len(messages))
+		for _, message := range messages {
+			if message.ChatID == activeChatID {
+				cache[message.ID] = message
+			}
 		}
 	}
 	for _, message := range messages {

@@ -1,14 +1,12 @@
 package frontend
 
 import (
-	"sync"
-
 	tea "charm.land/bubbletea/v2"
 )
 
 type surfaceState struct {
-	mu   sync.RWMutex
-	hits HitMap
+	hits  HitMap
+	dirty bool
 }
 
 func editableFocus(focus Focus) bool {
@@ -296,21 +294,41 @@ func actionReceived(action Action) (ActionReceived, bool) {
 	return ActionReceived{Action: action}, true
 }
 
-func (m AppModel) setHitRegions(hits HitMap) {
+func (m AppModel) invalidateHitRegions() {
 	if m.surface == nil {
 		return
 	}
-	m.surface.mu.Lock()
-	m.surface.hits = append(m.surface.hits[:0], hits...)
-	m.surface.mu.Unlock()
+	m.surface.dirty = true
 }
 
 func (m AppModel) hitRegions() HitMap {
 	if m.surface == nil {
 		return nil
 	}
-	m.surface.mu.RLock()
-	hits := append(HitMap(nil), m.surface.hits...)
-	m.surface.mu.RUnlock()
-	return hits
+	if !m.surface.dirty && m.surface.hits != nil {
+		return m.surface.hits
+	}
+	state := m.Snapshot()
+	model := Select(state, m.location)
+	var titleView, descriptionView string
+	if state.ChatSettings != nil {
+		if state.ChatSettings.Mode == ChatSettingsTitleEditor && m.chatTitleInput.Identity() == state.ChatSettings.TitleEditorID {
+			titleView = m.chatTitleInput.View()
+		}
+		if state.ChatSettings.Mode == ChatSettingsDescriptionEditor && m.chatDescriptionInput.Identity() == state.ChatSettings.DescriptionEditorID {
+			descriptionView = m.chatDescriptionInput.View()
+		}
+	}
+	frame := composeApplication(model, m.location, editorViews{
+		Composer:                m.composerText.View(),
+		Authorization:           m.authorizationInput.View(),
+		PhotoPath:               m.photoPathInput.View(),
+		MessageSearch:           m.messageSearchInput.View(),
+		ChatSearch:              m.chatSearchInput.View(),
+		ChatSettingsTitle:       titleView,
+		ChatSettingsDescription: descriptionView,
+	})
+	m.surface.hits = append(m.surface.hits[:0], frame.Hits...)
+	m.surface.dirty = false
+	return m.surface.hits
 }

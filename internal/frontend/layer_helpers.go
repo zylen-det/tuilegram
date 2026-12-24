@@ -1,17 +1,38 @@
 package frontend
 
 import (
-	"fmt"
-	"image"
 	"strings"
 
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
+
+// isPrintableASCII reports whether s contains only printable ASCII bytes
+// (0x20..0x7e), where byte length equals grapheme and display cell width.
+func isPrintableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] >= 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIWithNewlines(s string) bool {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if (b < 0x20 && b != '\n') || b >= 0x7f {
+			return false
+		}
+	}
+	return true
+}
 
 // displayWidth returns the display width in cells of s, treating the text as a
 // sequence of grapheme clusters.
 func displayWidth(s string) int {
+	if isPrintableASCII(s) {
+		return len(s)
+	}
 	return ansi.StringWidth(s)
 }
 
@@ -85,6 +106,14 @@ func wrapText(s string, width int) []string {
 			result = append(result, "")
 			continue
 		}
+		if isPrintableASCII(logical) {
+			for len(logical) > width {
+				result = append(result, logical[:width])
+				logical = logical[width:]
+			}
+			result = append(result, logical)
+			continue
+		}
 		var line strings.Builder
 		used := 0
 		remaining := logical
@@ -111,82 +140,8 @@ func wrapText(s string, width int) []string {
 	return result
 }
 
-// renderLine renders a single fixed-width line. The text is first truncated
-// to the width so it never wraps onto a second row.
-func renderLine(style lipgloss.Style, text string, width int) string {
-	clipped := ansi.Truncate(text, width, "")
-	return style.Width(width).Height(1).Render(clipped)
-}
-
-// renderEmptyBox renders an empty fixed-size box of the given dimensions.
-func renderEmptyBox(style lipgloss.Style, width, height int) string {
-	return style.Width(width).Height(height).Render("")
-}
-
 // centeredX returns the left coordinate that centers contentWidth within
 // containerWidth.
 func centeredX(containerWidth, contentWidth int) int {
 	return max(0, (containerWidth-contentWidth)/2)
-}
-
-// addInteractive creates a fixed-size visual interactive child layer and the
-// matching interaction from a single geometry source. The returned
-// layerInteraction carries the absolute viewport rectangle (local plus the
-// accumulated parent origin) with dimensions identical to local.
-//
-// When content is non-empty it must already be a fully-formed fixed-size
-// string whose Lipgloss width/height exactly match local.Dx()/Dy(); a
-// mismatch is a programmer error and panics. Empty content renders an empty
-// fixed-size box. An empty local rectangle produces a safe empty interaction
-// without adding any layer.
-func addInteractive(
-	parent *lipgloss.Layer,
-	parentOrigin image.Point,
-	local image.Rectangle,
-	id string,
-	z int,
-	content string,
-	click, wheelUp, wheelDown ActionReceived,
-) layerInteraction {
-	width := local.Dx()
-	height := local.Dy()
-	if width < 0 {
-		width = 0
-	}
-	if height < 0 {
-		height = 0
-	}
-
-	interaction := layerInteraction{
-		ID:        id,
-		Rect:      local.Add(parentOrigin),
-		Z:         z,
-		Click:     click,
-		WheelUp:   wheelUp,
-		WheelDown: wheelDown,
-		Primary:   click,
-	}
-	if width == 0 || height == 0 {
-		return interaction
-	}
-
-	if content != "" {
-		// The caller supplies a fully-formed fixed-size content string. It must
-		// match the target dimensions exactly; restyling or padding arbitrary
-		// ANSI content to fit would silently corrupt the layer geometry.
-		if lipgloss.Width(content) != width || lipgloss.Height(content) != height {
-			panic(fmt.Sprintf(
-				"addInteractive: content for %q is %dx%d but local rectangle is %dx%d",
-				id, lipgloss.Width(content), lipgloss.Height(content), width, height,
-			))
-		}
-		layer := lipgloss.NewLayer(content).ID(id).X(local.Min.X).Y(local.Min.Y).Z(z)
-		parent.AddLayers(layer)
-		return interaction
-	}
-
-	fixed := renderEmptyBox(lipgloss.NewStyle(), width, height)
-	layer := lipgloss.NewLayer(fixed).ID(id).X(local.Min.X).Y(local.Min.Y).Z(z)
-	parent.AddLayers(layer)
-	return interaction
 }

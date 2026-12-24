@@ -4,7 +4,7 @@ import (
 	"image"
 	"time"
 
-	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
 // This file holds the overlay (modal) registry that composeApplication uses.
@@ -25,7 +25,6 @@ type modalContext struct {
 	model    ViewModel
 	location *time.Location
 	bounds   image.Rectangle
-	root     *lipgloss.Layer
 	styles   renderStyles
 	views    editorViews
 	hasViews bool
@@ -102,9 +101,9 @@ type modalSpec struct {
 	// suppressesToast is the overlay's toast metadata: while active it hides
 	// the base toast layer instead of leaving it faint.
 	suppressesToast bool
-	// render builds the overlay surface through the owning feature builder. The
-	// stack, never the callback, attaches the returned layer to the root.
-	render func(modalContext) modalResult
+	// render draws the overlay surface directly onto scr through the owning
+	// feature builder.
+	render func(uv.Screen, modalContext) modalResult
 }
 
 // modalStack is the ordered overlay registry: a plain value over a slice of
@@ -197,24 +196,14 @@ type modalStackResult struct {
 	rendered       []string
 }
 
-// compose renders every active overlay onto the context root in precedence
-// order and returns the composed frame state. Each active overlay adds its
-// layer exactly once, replaces (never appends) the interactions with its own,
-// applies its own cursor semantics, and contributes its modal frame rect to the
-// inline clip union. The transport overlay's request is captured for the Kitty
-// publisher, an inline-plane owner replaces the conversation placements, and a
-// non-interactive overlay clears the interactions entirely.
-func (s modalStack) compose(ctx modalContext, base modalBase) modalStackResult {
+func (s modalStack) compose(scr uv.Screen, ctx modalContext, base modalBase) modalStackResult {
 	result := modalStackResult{
 		interactions: base.interactions,
 		cursor:       base.cursor,
 		inline:       base.inline,
 	}
 	for _, spec := range s.activeSpecs(ctx) {
-		rendered := spec.render(ctx)
-		if rendered.surface.Layer != nil {
-			ctx.root.AddLayers(rendered.surface.Layer)
-		}
+		rendered := spec.render(scr, ctx)
 		result.rendered = append(result.rendered, spec.id)
 		if rendered.clears {
 			result.interactions = nil
@@ -269,8 +258,8 @@ func defaultModalStack() modalStack {
 			id:              "media",
 			active:          func(ctx modalContext) bool { return ctx.model.Modal != nil },
 			suppressesToast: true,
-			render: func(ctx modalContext) modalResult {
-				media, request := buildMediaModalLayer(ctx.model, ctx.styles)
+			render: func(scr uv.Screen, ctx modalContext) modalResult {
+				media, request := drawMediaModal(scr, ctx.model, ctx.styles)
 				result := hiddenCursorModalResult(media)
 				// The media content rectangle is the Kitty transport request; it
 				// is captured for the publisher and stays outside text
@@ -283,8 +272,8 @@ func defaultModalStack() modalStack {
 			id:              "message-menu",
 			active:          func(ctx modalContext) bool { return ctx.model.MessageMenu != nil },
 			suppressesToast: true,
-			render: func(ctx modalContext) modalResult {
-				return hiddenCursorModalResult(buildActionModalLayer(ctx.model, ctx.styles))
+			render: func(scr uv.Screen, ctx modalContext) modalResult {
+				return hiddenCursorModalResult(drawActionModal(scr, ctx.model, ctx.styles))
 			},
 		},
 		modalSpec{
@@ -292,24 +281,24 @@ func defaultModalStack() modalStack {
 			active: func(ctx modalContext) bool { return ctx.model.ReactionPicker != nil },
 			// The reaction picker deliberately keeps the toast: it only dims the
 			// base, and therefore the toast, through the base dim styles.
-			render: func(ctx modalContext) modalResult {
-				return hiddenCursorModalResult(buildReactionPickerLayer(ctx.model, ctx.styles))
+			render: func(scr uv.Screen, ctx modalContext) modalResult {
+				return hiddenCursorModalResult(drawReactionPicker(scr, ctx.model, ctx.styles))
 			},
 		},
 		modalSpec{
 			id:              "forward-picker",
 			active:          func(ctx modalContext) bool { return ctx.model.ForwardPicker != nil },
 			suppressesToast: true,
-			render: func(ctx modalContext) modalResult {
-				return hiddenCursorModalResult(buildForwardPickerLayer(ctx.model, ctx.styles))
+			render: func(scr uv.Screen, ctx modalContext) modalResult {
+				return hiddenCursorModalResult(drawForwardPicker(scr, ctx.model, ctx.styles))
 			},
 		},
 		modalSpec{
 			id:              "sticker-picker",
 			active:          func(ctx modalContext) bool { return ctx.model.StickerPicker != nil },
 			suppressesToast: true,
-			render: func(ctx modalContext) modalResult {
-				result := hiddenCursorModalResult(buildStickerPickerLayer(ctx.model, ctx.styles))
+			render: func(scr uv.Screen, ctx modalContext) modalResult {
+				result := hiddenCursorModalResult(drawStickerPicker(scr, ctx.model, ctx.styles))
 				// The picker owns the entire inline-image plane while open.
 				result.inline = inlinePolicyOwned
 				return result
@@ -319,86 +308,86 @@ func defaultModalStack() modalStack {
 			id:              "photo-send",
 			active:          func(ctx modalContext) bool { return ctx.model.PhotoSend != nil },
 			suppressesToast: true,
-			render: func(ctx modalContext) modalResult {
+			render: func(scr uv.Screen, ctx modalContext) modalResult {
 				// With a production bundle the injected Huh Photo View (even
 				// when empty) replaces the manual path and terminal cursor.
-				return surfaceCursorModalResult(buildPhotoSendModalLayer(ctx.bounds, photoSendModalData{Path: string(ctx.model.PhotoSend.Input)}, ctx.styles, ctx.injectedView(ctx.views.PhotoPath)...))
+				return surfaceCursorModalResult(drawPhotoSendModal(scr, ctx.bounds, photoSendModalData{Path: string(ctx.model.PhotoSend.Input)}, ctx.styles, ctx.injectedView(ctx.views.PhotoPath)...))
 			},
 		},
 		modalSpec{
 			id:     "message-search",
 			active: func(ctx modalContext) bool { return ctx.model.MessageSearch != nil },
-			render: func(ctx modalContext) modalResult {
+			render: func(scr uv.Screen, ctx modalContext) modalResult {
 				// Without a production bundle ctx.views is the zero value, which
 				// is exactly the empty injection the direct caller got before.
-				return surfaceCursorModalResult(buildMessageSearchLayer(ctx.model, ctx.location, ctx.styles, ctx.views.MessageSearch))
+				return surfaceCursorModalResult(drawMessageSearch(scr, ctx.model, ctx.location, ctx.styles, ctx.views.MessageSearch))
 			},
 		},
 		modalSpec{
 			id:              "chat-search",
 			active:          func(ctx modalContext) bool { return ctx.model.ChatSearch != nil },
 			suppressesToast: true,
-			render: func(ctx modalContext) modalResult {
-				return surfaceCursorModalResult(buildChatSearchLayer(ctx.model, ctx.location, ctx.styles, ctx.views.ChatSearch))
+			render: func(scr uv.Screen, ctx modalContext) modalResult {
+				return surfaceCursorModalResult(drawChatSearch(scr, ctx.model, ctx.location, ctx.styles, ctx.views.ChatSearch))
 			},
 		},
 		modalSpec{
 			id:              "chat-actions",
 			active:          func(ctx modalContext) bool { return ctx.model.ChatActions != nil },
 			suppressesToast: true,
-			render: func(ctx modalContext) modalResult {
-				return hiddenCursorModalResult(buildChatActionLayer(ctx.model, ctx.styles))
+			render: func(scr uv.Screen, ctx modalContext) modalResult {
+				return hiddenCursorModalResult(drawChatActionModal(scr, ctx.model, ctx.styles))
 			},
 		},
 		modalSpec{
 			id:              "pinned-messages",
 			active:          func(ctx modalContext) bool { return ctx.model.PinnedMessages != nil },
 			suppressesToast: true,
-			render: func(ctx modalContext) modalResult {
-				return surfaceCursorModalResult(buildPinnedMessagesLayer(ctx.model, ctx.location, ctx.styles))
+			render: func(scr uv.Screen, ctx modalContext) modalResult {
+				return surfaceCursorModalResult(drawPinnedMessages(scr, ctx.model, ctx.location, ctx.styles))
 			},
 		},
 		modalSpec{
 			id:     "topics",
 			active: func(ctx modalContext) bool { return ctx.model.Topics != nil },
-			render: func(ctx modalContext) modalResult {
-				return hiddenCursorModalResult(buildTopicsLayer(ctx.model, ctx.styles))
+			render: func(scr uv.Screen, ctx modalContext) modalResult {
+				return hiddenCursorModalResult(drawTopicsModal(scr, ctx.model, ctx.styles))
 			},
 		},
 		modalSpec{
 			id:              "members",
 			active:          func(ctx modalContext) bool { return ctx.model.Members != nil && ctx.model.Modal == nil },
 			suppressesToast: true,
-			render: func(ctx modalContext) modalResult {
-				return surfaceCursorModalResult(buildMembersLayer(ctx.model, ctx.styles))
+			render: func(scr uv.Screen, ctx modalContext) modalResult {
+				return surfaceCursorModalResult(drawMembersModal(scr, ctx.model, ctx.styles))
 			},
 		},
 		modalSpec{
 			id:              "invite-links",
 			active:          func(ctx modalContext) bool { return ctx.model.InviteLinks != nil },
 			suppressesToast: true,
-			render: func(ctx modalContext) modalResult {
-				return hiddenCursorModalResult(buildInviteLinksLayer(ctx.model, ctx.styles))
+			render: func(scr uv.Screen, ctx modalContext) modalResult {
+				return hiddenCursorModalResult(drawInviteLinksModal(scr, ctx.model, ctx.styles))
 			},
 		},
 		modalSpec{
 			id:              "administration",
 			active:          func(ctx modalContext) bool { return ctx.model.Administration != nil },
 			suppressesToast: true,
-			render: func(ctx modalContext) modalResult {
-				return hiddenCursorModalResult(buildAdministrationLayer(ctx.model, ctx.styles))
+			render: func(scr uv.Screen, ctx modalContext) modalResult {
+				return hiddenCursorModalResult(drawAdministrationModal(scr, ctx.model, ctx.styles))
 			},
 		},
 		modalSpec{
 			id:              "chat-settings",
 			active:          func(ctx modalContext) bool { return ctx.model.ChatSettings != nil },
 			suppressesToast: true,
-			render: func(ctx modalContext) modalResult {
+			render: func(scr uv.Screen, ctx modalContext) modalResult {
 				inputView := ctx.views.ChatSettingsTitle
 				if ctx.model.ChatSettings.Mode == ChatSettingsDescriptionEditor {
 					inputView = ctx.views.ChatSettingsDescription
 				}
-				return surfaceCursorModalResult(buildChatSettingsLayer(ctx.model, ctx.styles, inputView))
+				return surfaceCursorModalResult(drawChatSettings(scr, ctx.model, ctx.styles, inputView))
 			},
 		},
 		modalSpec{
@@ -406,7 +395,7 @@ func defaultModalStack() modalStack {
 			active: func(ctx modalContext) bool {
 				return ctx.model.Prompt != nil || ctx.model.Focus == FocusAuth
 			},
-			render: func(ctx modalContext) modalResult {
+			render: func(scr uv.Screen, ctx modalContext) modalResult {
 				var data authorizationData
 				if ctx.model.Prompt != nil {
 					data = authorizationData{
@@ -425,7 +414,7 @@ func defaultModalStack() modalStack {
 				// empty) replaces the legacy display and terminal cursor; without
 				// one the builder keeps the manual display, masking, placeholder,
 				// and cursor compatibility.
-				return nonInteractiveModalResult(buildAuthorizationLayer(ctx.bounds, data, ctx.styles, ctx.injectedView(ctx.views.Authorization)...))
+				return nonInteractiveModalResult(drawAuthorization(scr, ctx.bounds, data, ctx.styles, ctx.injectedView(ctx.views.Authorization)...))
 			},
 		},
 	)

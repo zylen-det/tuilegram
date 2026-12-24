@@ -4,6 +4,7 @@ import (
 	"image/color"
 
 	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
 const (
@@ -39,16 +40,35 @@ type renderStyles struct {
 	Base, Status, Panel, Muted, Emphasis, Accent lipgloss.Style
 	Border, FocusedBorder, Title, Input          lipgloss.Style
 	Warning, Error, Selected                     lipgloss.Style
+	UV                                           uvRenderStyles
 	Dim                                          bool
 }
 
-// newRenderStyles builds the semantic Lipgloss style set from the current RGB
-// palette. No style sets a background except the intentional Selected fill,
-// so ordinary surfaces always use the terminal's default background. When dim
-// is true every base-pane/text/avatar style is additionally set to Faint so a
-// modal can be placed above an undimmed overlay without erasing the underlying
-// cells.
+type uvRenderStyles struct {
+	Base, Panel, Muted, Emphasis, Accent uv.Style
+	Border, FocusedBorder, Title         uv.Style
+	Warning, Error, Selected             uv.Style
+}
+
+var (
+	defaultRenderStyles = buildRenderStyles(false)
+	dimmedRenderStyles  = buildRenderStyles(true)
+)
+
+// newRenderStyles returns the cached semantic Lipgloss style set from the
+// current RGB palette. No style sets a background except the intentional
+// Selected fill, so ordinary surfaces always use the terminal's default
+// background. When dim is true every base-pane/text/avatar style is
+// additionally set to Faint so a modal can be placed above an undimmed overlay
+// without erasing the underlying cells.
 func newRenderStyles(dim bool) renderStyles {
+	if dim {
+		return dimmedRenderStyles
+	}
+	return defaultRenderStyles
+}
+
+func buildRenderStyles(dim bool) renderStyles {
 	base := lipgloss.NewStyle().Foreground(rgba(textColor))
 	panel := lipgloss.NewStyle().Foreground(rgba(textColor))
 	muted := lipgloss.NewStyle().Foreground(rgba(mutedTextColor))
@@ -78,6 +98,7 @@ func newRenderStyles(dim bool) renderStyles {
 		Warning:       warning,
 		Error:         errorStyle,
 		Selected:      selected,
+		UV:            buildUVRenderStyles(dim),
 		Dim:           dim,
 	}
 	if dim {
@@ -96,6 +117,26 @@ func newRenderStyles(dim bool) renderStyles {
 		styles.Selected = styles.Selected.Faint(true)
 	}
 	return styles
+}
+
+func buildUVRenderStyles(dim bool) uvRenderStyles {
+	var faint uint8
+	if dim {
+		faint = uv.AttrFaint
+	}
+	return uvRenderStyles{
+		Base:          uv.Style{Fg: rgba(textColor), Attrs: faint},
+		Panel:         uv.Style{Fg: rgba(textColor), Attrs: faint},
+		Muted:         uv.Style{Fg: rgba(mutedTextColor), Attrs: faint},
+		Emphasis:      uv.Style{Fg: rgba(textColor), Attrs: uv.AttrBold | faint},
+		Accent:        uv.Style{Fg: rgba(accentColor), Attrs: uv.AttrBold | faint},
+		Border:        uv.Style{Fg: rgba(borderColor), Attrs: faint},
+		FocusedBorder: uv.Style{Fg: rgba(focusedBorderColor), Attrs: faint},
+		Title:         uv.Style{Fg: rgba(textColor), Attrs: uv.AttrBold | faint},
+		Warning:       uv.Style{Fg: rgba(warningColor), Attrs: faint},
+		Error:         uv.Style{Fg: rgba(errorColor), Attrs: faint},
+		Selected:      uv.Style{Fg: rgba(textColor), Bg: rgba(selectedColor), Attrs: faint},
+	}
 }
 
 func rgba(value rgb) color.RGBA {

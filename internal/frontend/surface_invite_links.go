@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"time"
 
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/zylen-det/tuilegram/internal/telegram"
 )
 
@@ -15,7 +16,7 @@ func inviteLinksFrame(bounds image.Rectangle) image.Rectangle {
 	return centeredSurfaceRectangle(bounds, min(64, bounds.Dx()), min(12, bounds.Dy())).Intersect(bounds)
 }
 
-func buildInviteLinksLayer(model ViewModel, styles renderStyles) surfaceResult {
+func drawInviteLinksModal(scr uv.Screen, model ViewModel, styles renderStyles) surfaceResult {
 	links := model.InviteLinks
 	if links == nil {
 		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}
@@ -66,7 +67,7 @@ func buildInviteLinksLayer(model ViewModel, styles renderStyles) surfaceResult {
 	}
 	capacity := max(1, bounds.Dy()-5)
 	rows = windowInviteLinksRows(rows, headerCount+selected, capacity)
-	return buildListModalWidth(bounds, title, rows, styles, inviteLinksFrame(bounds).Dx())
+	return drawListModalWidth(scr, bounds, title, rows, styles, inviteLinksFrame(bounds).Dx())
 }
 
 func visibleInviteLink(links *InviteLinksState, url string) *telegram.InviteLink {

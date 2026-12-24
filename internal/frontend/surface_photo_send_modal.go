@@ -4,7 +4,7 @@ import (
 	"image"
 	"strings"
 
-	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -12,7 +12,7 @@ type photoSendModalData struct {
 	Path string
 }
 
-func buildPhotoSendModalLayer(bounds image.Rectangle, data photoSendModalData, styles renderStyles, photoPathView ...string) surfaceResult {
+func drawPhotoSendModal(scr uv.Screen, bounds image.Rectangle, data photoSendModalData, styles renderStyles, photoPathView ...string) surfaceResult {
 	if bounds.Empty() || bounds.Dx() < 20 || bounds.Dy() < 8 {
 		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}
 	}
@@ -27,54 +27,40 @@ func buildPhotoSendModalLayer(bounds image.Rectangle, data photoSendModalData, s
 		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}
 	}
 
-	// Frame root at absolute frame.Min, no ID.
-	var rootContent string
-	if frame.Dx() >= 3 && frame.Dy() >= 3 {
-		rootContent = styles.Panel.
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(styles.FocusedBorder.GetForeground()).
-			BorderBackground(styles.FocusedBorder.GetBackground()).
-			Width(frame.Dx()).
-			Height(frame.Dy()).
-			Render("")
-	} else {
-		rootContent = renderEmptyBox(styles.Panel, frame.Dx(), frame.Dy())
-	}
-	root := lipgloss.NewLayer(rootContent).X(frame.Min.X).Y(frame.Min.Y).Z(zModalFrame)
+	drawModalFrame(scr, frame, styles)
 
 	var interactions []layerInteraction
 
-	// Title: literal "Send file" at local (2,0), styles.Title, truncated.
+	// Title: literal "Send file" at (frame.Min.X+2, frame.Min.Y), styles.UV.Title, truncated.
 	titleText := "Send file"
 	titleWidth := frame.Dx() - 4
 	if titleWidth > 0 {
 		clipped := ansi.Truncate(titleText, titleWidth, "")
 		if clipped != "" {
-			root.AddLayers(lipgloss.NewLayer(styles.Title.Render(clipped)).
-				X(2).Y(0).Z(zModalContent))
+			drawText(scr, frame.Min.X+2, frame.Min.Y, titleWidth, clipped, styles.UV.Title)
 		}
 	}
 
 	// Close control: absolute cell at [frame.Max.X-2, frame.Min.Y], one cell.
-	closeAbs := image.Rect(frame.Max.X-2, frame.Min.Y, frame.Max.X-1, frame.Min.Y+1)
-	closeAbs = closeAbs.Intersect(frame)
+	closeAbs := image.Rect(frame.Max.X-2, frame.Min.Y, frame.Max.X-1, frame.Min.Y+1).Intersect(frame)
 	if !closeAbs.Empty() {
-		closeLocal := closeAbs.Sub(frame.Min)
-		closeContent := renderLine(styles.Accent, "\u00d7", 1)
-		interactions = append(interactions, addInteractive(
-			root, frame.Min, closeLocal, "photo-send:close", zModalControl, closeContent,
-			ActionReceived{Action: Close}, ActionReceived{}, ActionReceived{},
-		))
+		drawText(scr, closeAbs.Min.X, closeAbs.Min.Y, closeAbs.Dx(), "\u00d7", styles.UV.Accent)
+		interactions = append(interactions, layerInteraction{
+			ID:      "photo-send:close",
+			Rect:    closeAbs,
+			Z:       zModalControl,
+			Click:   ActionReceived{Action: Close},
+			Primary: ActionReceived{Action: Close},
+		})
 	}
 
-	// Label: literal "Local media/document path" at local (2,2), clipped to frame.Dx()-4.
+	// Label: literal "Local media/document path" at (frame.Min.X+2, frame.Min.Y+2), clipped to frame.Dx()-4.
 	labelWidth := frame.Dx() - 4
 	if labelWidth > 0 {
 		label := "Local media/document path"
 		clipped := ansi.Truncate(label, labelWidth, "")
 		if clipped != "" {
-			root.AddLayers(lipgloss.NewLayer(styles.Muted.Render(clipped)).
-				X(2).Y(2).Z(zModalContent))
+			drawText(scr, frame.Min.X+2, frame.Min.Y+2, labelWidth, clipped, styles.UV.Muted)
 		}
 	}
 
@@ -82,17 +68,21 @@ func buildPhotoSendModalLayer(bounds image.Rectangle, data photoSendModalData, s
 	inputAbs := photoSendInputRect(bounds)
 	inputWidth := max(1, inputAbs.Dx())
 
-	var inputContent string
 	var cursor renderCursor
 	if len(photoPathView) > 0 {
 		// Production typed injection: content comes only from the clipped Huh
 		// View (even when empty); no manual path fallback, no terminal cursor.
-		inputContent = renderLine(styles.Panel, clipPhotoPathInputView(photoPathView[0], inputWidth), inputWidth)
+		clipped := clipPhotoPathInputView(photoPathView[0], inputWidth)
+		if clipped != "" && !inputAbs.Empty() {
+			uv.NewStyledString(clipped).Draw(scr, inputAbs)
+		}
 		cursor = renderCursor{X: -1, Y: -1}
 	} else {
 		// Standalone/direct compatibility: manual trailing path and absolute cursor.
 		visiblePath := trailingCells(data.Path, inputWidth-1)
-		inputContent = renderLine(styles.Panel, visiblePath, inputWidth)
+		if !inputAbs.Empty() {
+			drawText(scr, inputAbs.Min.X, inputAbs.Min.Y, inputAbs.Dx(), visiblePath, styles.UV.Panel)
+		}
 		cursorX := inputAbs.Min.X + displayWidth(visiblePath)
 		cursorY := inputAbs.Min.Y
 		// Ensure cursor stays inside input rect.
@@ -104,19 +94,19 @@ func buildPhotoSendModalLayer(bounds image.Rectangle, data photoSendModalData, s
 		}
 		cursor = renderCursor{X: cursorX, Y: cursorY, Visible: true}
 	}
-	inputInteraction := addInteractive(
-		root, frame.Min, inputAbs.Sub(frame.Min), "photo-send:input", zModalControl,
-		inputContent,
-		ActionReceived{}, ActionReceived{}, ActionReceived{},
-	)
-	interactions = append(interactions, inputInteraction)
+	if !inputAbs.Empty() {
+		interactions = append(interactions, layerInteraction{
+			ID:   "photo-send:input",
+			Rect: inputAbs,
+			Z:    zModalControl,
+		})
+	}
 
 	// Controls at local Y=5 (absolute frame.Min.Y+5).
 	const controlsLocalY = 5
 	controlsAbsY := frame.Min.Y + controlsLocalY
 	if controlsAbsY >= frame.Max.Y-1 {
 		return surfaceResult{
-			Layer:        root,
 			Rect:         frame,
 			Interactions: interactions,
 			Cursor:       cursor,
@@ -125,47 +115,41 @@ func buildPhotoSendModalLayer(bounds image.Rectangle, data photoSendModalData, s
 	}
 
 	// Cancel: local rect image.Rect(2,5,10,6), literal "[Cancel]".
-	cancelLocal := image.Rect(2, controlsLocalY, 10, controlsLocalY+1)
-	cancelAbs := cancelLocal.Add(frame.Min).Intersect(frame)
+	cancelAbs := image.Rect(2, controlsLocalY, 10, controlsLocalY+1).Add(frame.Min).Intersect(frame)
 	if !cancelAbs.Empty() {
-		cancelLocalForRender := cancelAbs.Sub(frame.Min)
-		cancelContent := renderLine(styles.Accent, "[Cancel]", cancelLocalForRender.Dx())
-		interactions = append(interactions, addInteractive(
-			root, frame.Min, cancelLocalForRender, "photo-send:cancel", zModalControl,
-			cancelContent,
-			ActionReceived{Action: Close}, ActionReceived{}, ActionReceived{},
-		))
+		drawText(scr, cancelAbs.Min.X, cancelAbs.Min.Y, cancelAbs.Dx(), "[Cancel]", styles.UV.Accent)
+		interactions = append(interactions, layerInteraction{
+			ID:      "photo-send:cancel",
+			Rect:    cancelAbs,
+			Z:       zModalControl,
+			Click:   ActionReceived{Action: Close},
+			Primary: ActionReceived{Action: Close},
+		})
 	}
 
 	// Send: width 6 ending at local frame.Dx()-2.
-	sendLocal := image.Rect(frame.Dx()-8, controlsLocalY, frame.Dx()-2, controlsLocalY+1)
-	sendAbs := sendLocal.Add(frame.Min).Intersect(frame)
+	sendAbs := image.Rect(frame.Dx()-8, controlsLocalY, frame.Dx()-2, controlsLocalY+1).Add(frame.Min).Intersect(frame)
 	if !sendAbs.Empty() {
-		sendLocalForRender := sendAbs.Sub(frame.Min)
 		sendEnabled := strings.TrimSpace(data.Path) != ""
 		if sendEnabled {
-			if sendLocalForRender.Dx() >= 6 {
-				sendContent := renderLine(styles.Accent, "[Send]", 6)
-				interactions = append(interactions, addInteractive(
-					root, frame.Min, sendLocalForRender, "photo-send:submit", zModalControl,
-					sendContent,
-					ActionReceived{Action: PhotoSendSubmit},
-					ActionReceived{}, ActionReceived{},
-				))
+			if sendAbs.Dx() >= 6 {
+				drawText(scr, sendAbs.Min.X, sendAbs.Min.Y, 6, "[Send]", styles.UV.Accent)
+				interactions = append(interactions, layerInteraction{
+					ID:      "photo-send:submit",
+					Rect:    sendAbs,
+					Z:       zModalControl,
+					Click:   ActionReceived{Action: PhotoSendSubmit},
+					Primary: ActionReceived{Action: PhotoSendSubmit},
+				})
 			} else {
-				// Muted render when too narrow, no ID/interaction.
-				root.AddLayers(lipgloss.NewLayer(styles.Muted.Render("[Send]")).
-					X(sendLocalForRender.Min.X).Y(sendLocalForRender.Min.Y).Z(zModalControl))
+				drawText(scr, sendAbs.Min.X, sendAbs.Min.Y, sendAbs.Dx(), "[Send]", styles.UV.Muted)
 			}
 		} else {
-			// Blank: styles.Muted visual, no ID, no interaction.
-			root.AddLayers(lipgloss.NewLayer(styles.Muted.Render("[Send]")).
-				X(sendLocalForRender.Min.X).Y(sendLocalForRender.Min.Y).Z(zModalControl))
+			drawText(scr, sendAbs.Min.X, sendAbs.Min.Y, sendAbs.Dx(), "[Send]", styles.UV.Muted)
 		}
 	}
 
 	return surfaceResult{
-		Layer:        root,
 		Rect:         frame,
 		Interactions: interactions,
 		Cursor:       cursor,

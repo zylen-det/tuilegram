@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"image"
 	"time"
+
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
 func pinnedMessagesFrame(bounds image.Rectangle) image.Rectangle {
@@ -15,14 +17,14 @@ func pinnedMessagesFrame(bounds image.Rectangle) image.Rectangle {
 	return centeredSurfaceRectangle(bounds, width, height).Intersect(bounds)
 }
 
-func buildPinnedMessagesLayer(model ViewModel, location *time.Location, overlayStyles renderStyles) surfaceResult {
+func drawPinnedMessages(scr uv.Screen, model ViewModel, location *time.Location, overlayStyles renderStyles) surfaceResult {
 	if model.PinnedMessages == nil {
 		return surfaceResult{Cursor: renderCursor{X: -1, Y: -1}}
 	}
 	rows := displayedPinnedMessagesRows(model, location)
 	bounds := image.Rect(0, 0, model.Width, model.Height)
 	width := pinnedMessagesFrame(bounds).Dx()
-	return buildListModalWidth(bounds, "Pinned messages", rows, overlayStyles, width)
+	return drawListModalWidth(scr, bounds, "Pinned messages", rows, overlayStyles, width)
 }
 
 // displayedPinnedMessagesRows is the single row source for the pinned message
